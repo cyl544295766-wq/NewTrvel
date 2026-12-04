@@ -324,9 +324,9 @@ if [ "$SKIP_TESTS" = "1" ]; then
   warn "SKIP_TESTS=1：显式跳过全部测试验证（应急通道）——将记录进 release.json 与发布结果"
 fi
 if [ "$SKIP_TESTS" != "1" ]; then
-  log "  2a 前端测试（通知流 / AI 发送策略 / 文档预览 / E2E 纯分类回归）"
+  log "  2a 前端测试（全部行为测试 / 离线同步 / 文档预览 / E2E 纯分类回归）"
   ( cd "$ROOT_DIR" \
-    && "$NODE_BIN" --test apps/web/tests/notifications-stream.test.cjs apps/web/tests/ai-send-policy.test.cjs \
+    && "$NODE_BIN" --test apps/web/tests/*.test.cjs \
     && "$NODE_BIN" apps/web/tests/doc-preview.test.cjs \
     && "$NODE_BIN" tools/e2e/selftest-map-classify.cjs --classify-only ) \
     || die "前端测试失败——中止发布"

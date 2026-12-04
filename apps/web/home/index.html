@@ -875,6 +875,9 @@
       </div>
     </header>
 
+    <!-- 离线出行包：出发前一天提醒（每行程每天去重；首次保存仍需用户确认） -->
+    <div id="opNudgeHost" style="max-width:1180px;margin:0 auto;padding:0 28px;"></div>
+
     <!-- ===== 统计四联：数据条（点击跳转对应页面） ===== -->
     <section class="stats">
         <a class="stat" href="/trips/" aria-label="旅行次数 · 打开我的旅行">
@@ -1082,7 +1085,8 @@
 
   </main>
 
-<script src="../assets/js/api.js"></script><script>try{if(((window.getCurrentUser?getCurrentUser():null)||{}).role!=="super_admin"){document.documentElement.setAttribute("data-hide-admin","1")}}catch(e){}</script>
+<script src="../assets/js/api.js?v=offline-accounts-3"></script><script>try{if(((window.getCurrentUser?getCurrentUser():null)||{}).role!=="super_admin"){document.documentElement.setAttribute("data-hide-admin","1")}}catch(e){}</script>
+<script src="../assets/js/offline-pack.js?v=offline-4"></script>
 <script src="../assets/js/amap.js"></script>
 <script src="../assets/js/ai-planning.js?v=1"></script>
 <script src="../assets/js/pet.js?v=ai-brief-action"></script>
@@ -1758,6 +1762,11 @@
       }
 
       renderJournals(dash.recentJournals, trip);
+
+      /* ===== 离线出行包：出发前一天的本机状态提醒 ===== */
+      if (window.TravelOSOffline && trip && trip.id) {
+        TravelOSOffline.mountHomeNudge(trip, '#opNudgeHost').catch(function () {});
+      }
     }).catch(function (err) {
       var selectionUnavailable = selectedTripId && err.status === 404;
       fatal(selectionUnavailable ? '所选行程已删除或你已无权访问' : humanError(err), selectionUnavailable);

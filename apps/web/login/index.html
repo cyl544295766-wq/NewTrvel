@@ -428,7 +428,7 @@
 
 </main>
 
-<script src="../assets/js/api.js"></script>
+<script src="../assets/js/api.js?v=offline-accounts-3"></script>
 <script>window.TravelOSPetAuto = false;</script>
 <script src="../assets/js/pet.js?v=ai-receipt"></script>
 <script>
@@ -628,6 +628,24 @@
         // 登录/注册成功：body 里直接拿到 token + user（见 AuthController 已返回 token）
         var token = data && data.token;
         var user  = data && (data.user || (data.data && data.data.user));
+        // 换号前提示未同步修改（必须在 setAuth 之前：取消则不写入新账号，保持原账号本机态）。
+        // 声明边界：此刻服务器会话/ Cookie 已产生，取消只保留本机离线数据与原登录态展示。
+        var previous = (typeof getCurrentUser === 'function') ? getCurrentUser() : null;
+        if (previous && previous.id && user && user.id && user.id !== previous.id
+            && typeof pendingOfflineCount === 'function') {
+          var pendingN = await pendingOfflineCount(previous.id).catch(function () { return 0; });
+          if (pendingN > 0) {
+            var switchOk = confirm(
+              '「' + (previous.username || previous.id) + '」在本机还有 ' + pendingN +
+              ' 条修改尚未同步到云端。\n\n切换到「' + (user.username || user.id) +
+              '」后，这些修改将被清除且无法恢复。\n\n仍要切换吗？');
+            if (!switchOk) {
+              setLoading(false);
+              submitBtn.focus();
+              return;                        // 取消：不 setAuth，原账号本机态不变
+            }
+          }
+        }
         if (!token) {
           // 后端没返回 token 时回退到 cookie-only 模式（标记已登录，跳转后由 /auth/me 校验）
           setAuth('cookie', user || { username: u });

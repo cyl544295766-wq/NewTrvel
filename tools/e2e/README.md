@@ -28,14 +28,15 @@
    # 提取 token/user 写入 D:/tmp/login.json（或直接跑一次 verify-account.cjs 让它自己刷新）
    ```
 
-   **`verify-home.cjs` / `verify-map.cjs` 不需要它**：自注册独立测试账号（每跑一次注册 1 个）。
+   **`verify-home.cjs` / `verify-map.cjs` / `verify-offline.cjs` 不需要它**：自注册独立测试账号
+   （每跑一次注册1~2 个，注意注册限流 10 次/600s）。
 
 ## 环境变量
 
 | 变量 | 适用 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `E2E_ORIGIN` | verify-home / verify-map | `http://127.0.0.1:3001` | 测试地址。**只允许回环地址**（127.0.0.1/localhost）——这两个脚本会创建并硬删数据，非本地目标直接拒绝运行，防止误打生产 |
-| `E2E_SHOTS` | verify-home / verify-map | `D:/tmp/home-shots`、`D:/tmp/map-shots` | 截图输出目录（自动创建） |
+| `E2E_ORIGIN` | verify-home / verify-map / verify-offline | `http://127.0.0.1:3001` | 测试地址。**只允许回环地址**（127.0.0.1/localhost）——这三个脚本会创建并硬删数据，非本地目标直接拒绝运行，防止误打生产 |
+| `E2E_SHOTS` | verify-home / verify-map / verify-offline | `D:/tmp/home-shots`、`D:/tmp/map-shots`、`D:/tmp/offline-shots` | 截图输出目录（自动创建） |
 | `E2E_FAULT` | verify-map | 不设置（关闭） | **可控故障注入，仅作用于测试上下文、不改生产逻辑**，供 `selftest-map-classify.cjs` 验证失败分类：`sdk-abort`（高德请求全部 abort）/ `route-fail`（驾车 JSONP 注入 10021 限流应答）/ `route-hang`（`/route` API 挂起且无任何错误事件）/ `biz-throw`（注入含「网络」+amap.js 路径的页面 TypeError）。支持逗号组合（如 `biz-throw,sdk-abort`，验证业务/环境证据分别保留）。设置了未知值直接拒绝运行 |
 | `PROD_ORIGIN` / `PROD_USER` / `PROD_PASS` | verify-prod | 生产 `http://140.143.166.155` | **指向生产且会创建临时数据**的验收脚本，属既有约定；默认批量运行时已排除它，只在明确要验收生产时手动执行 |
 
@@ -116,6 +117,7 @@ E2E_ORIGIN=http://127.0.0.1:3001 bash tools/e2e/run-all.sh verify-home verify-ma
 | --- | --- | --- |
 | `verify-home.cjs` | `/home/` | 自注册账号两阶段：**空态**（倒计时空文案/四区空态/示例行程区/统计全0）→ 播种后**数据态**（问候与日期、倒计时+12天、登机牌左栏、统计四联与 `/api/dashboard` 一致、地图面板徽标与标点、行程速览/花费/照片/游记按实际数据、`/files/` 缩略图 Cookie 通道可加载、**行程入口真实跳转**：点击行程行 + 键盘 Enter 激活 → `/trip-detail/?id=<夹具ID>` 且详情页渲染夹具标题、顶栏高亮与未读角标、断点 1120/980/720、移动端顶栏导航）；`#railToggle` 侧栏折叠已随顶栏化改版移除（无替代交互），改为断言顶栏导航现状 |
 | `verify-map.cjs` | `/map/` | 自注册账号+3天×2点夹具（逐天 edit-lock 取还）：**里程碑A 地图可见**（遮罩撤除/画布/标题/点数）与**里程碑B 路线完成**（独立等待：无「路线计算中」、里程/时长出数、跨天转场 >800km、无降级）分别断言；地点联动高亮、按天聚焦（位移+非当天置灰+重置按钮）、重置聚焦回全览、**回到全览**（原 `#railToggle` resize 断言的替代交互）、底图切换、移动端抽屉（**真实几何断言**：过渡到目标态后采样，展开=有效尺寸+整体在视口+锚定底部12px+核心内容与关闭按钮在视口内可见，收起=opacity:0/pointer-events:none+实际移出视口，截图在稳定后生成）、无参数行程选择器；不再依赖已删除的侧栏按钮与种子行程 |
+| `verify-offline.cjs` | `/trip-detail/` + `/offline-pack/` | **真实断网**（`context.setOffline`，非模拟文案）验收离线出行包：首次下载（范围/体积/敏感附件默认不勾选/进度状态）、单飞版本只+1、多标签共享、断网刷新与新开页面可读、`/trip-detail/` 断网回落、**离线阅读零 /api/ 请求**、云端新增/页面内写入/云端删除三路更新、范围调整生效、断网同步失败保留旧包可重试、401 登录态提示不伪装离线且不删包、换号隔离+清扫+真实登出清理、移动端无横向溢出+明暗主题；夹具含预订附件（磁盘自清）与 trip_weather 行 |
 | `verify-trip-detail.cjs` | `/trip-detail/` | 登机牌票面四字段、模块磁贴、成员 tab、天气降级、移动端 |
 | `verify-trip-form.cjs` | `/trip-form/` | 新建链路（预览实时更新 → 创建 → 跳详情）、编辑链路（预填 → 改状态 → 保存） |
 | `verify-itinerary.cjs` | `/itinerary/` | 勾选完成 → 进度环与总览联动、加地点、行内编辑、上下移 reorder、天标题 |

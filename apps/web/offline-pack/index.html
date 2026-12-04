@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>离线出行包 · 织途</title>
+  <!-- 全部本地资源：断网可读（无外部字体/地图 SDK/CDN）。路径用 ../assets 相对形式，
+       以便 Service Worker 在断网时把 /trip-detail/ 导航回落到本页同样解析成功。 -->
+  <script src="../assets/js/theme-mode.js"></script>
+  <link rel="stylesheet" href="../assets/css/theme.css?v=site-atlas-1">
+  <link rel="stylesheet" href="../assets/css/offline-pack.css?v=offline-4">
+  <link rel="icon" href="../assets/img/site-icon.png?v=1" type="image/png">
+</head>
+<body>
+  <header class="topbar" style="position:sticky;top:0;z-index:60;">
+    <div class="tb-inner">
+      <a class="tb-brand" href="/home/">织途<small>MAPPIC</small></a>
+      <nav class="nav tb-nav" aria-label="主导航">
+        <a href="/trip-detail/" id="navBack"><span class="txt">行程详情</span></a>
+        <a href="/home/" id="navHome"><span class="txt">首页</span></a>
+      </nav>
+      <div class="tb-user">
+        <span class="who" id="opvWho">离线阅读</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="op-view" id="opvRoot">
+    <!-- 由 offline-pack.js 渲染；JS 不可用时给出明确提示 -->
+    <noscript>
+      <div class="op-banner" data-kind="error">
+        离线出行包需要启用 JavaScript 才能读取本机数据。
+      </div>
+    </noscript>
+    <div class="op-banner">正在读取本机离线数据…</div>
+  </main>
+
+  <script src="../assets/js/offline-pack.js?v=offline-4"></script>
+  <script src="../assets/js/api.js?v=offline-accounts-3"></script>
+  <script>
+    (function () {
+      // 顶栏账号名（仅展示；不输出任何凭证）
+      try {
+        var u = JSON.parse(localStorage.getItem('travelos.user') || 'null');
+        if (u && u.username) document.getElementById('opvWho').textContent = u.username;
+      } catch (e) {}
+      // 离线时隐藏跳往未缓存页面的入口（行程详情有 SW 回落，保留）
+      function syncNav() {
+        var home = document.getElementById('navHome');
+        if (home) home.hidden = !navigator.onLine;
+      }
+      window.addEventListener('online', syncNav);
+      window.addEventListener('offline', syncNav);
+      syncNav();
+
+      if (window.TravelOSOffline) {
+        TravelOSOffline.mountViewer().catch(function (e) {
+          document.getElementById('opvRoot').innerHTML =
+            '<div class="op-banner" data-kind="error">读取失败：' +
+            String((e && e.message) || e).replace(/[<>&]/g, '') + '</div>';
+        });
+      } else {
+        document.getElementById('opvRoot').innerHTML =
+          '<div class="op-banner" data-kind="error">离线模块未加载，请刷新重试。</div>';
+      }
+    })();
+  </script>
+</body>
+</html>

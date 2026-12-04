@@ -1,6 +1,7 @@
 package com.travelos.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.travelos.common.Payloads;
 import com.travelos.common.ApiException;
 import com.travelos.common.DateUtil;
@@ -69,7 +70,8 @@ public class TripPlaceService {
   @Transactional
   public Map<String, Object> update(String tripId, String placeId, Map<String, Object> dto,
       String userId) {
-    TripPlace place = findPlace(placeId);
+    TripPlace place = tripPlaceMapper.selectOne(new LambdaQueryWrapper<TripPlace>()
+        .eq(TripPlace::getId, placeId).last("FOR UPDATE"));
     if (place == null || !place.getTripId().equals(tripId)) {
       throw ApiException.notFound("地点不存在");
     }
@@ -116,6 +118,20 @@ public class TripPlaceService {
     }
     place.setUpdatedAt(new Date());
     tripPlaceMapper.updateById(place);
+    // updateById omits null fields by default; explicit field clearing must persist too.
+    LambdaUpdateWrapper<TripPlace> clear = new LambdaUpdateWrapper<TripPlace>()
+        .eq(TripPlace::getId, placeId);
+    boolean clears = false;
+    if (dto.containsKey("startTime") && place.getStartTime() == null) {
+      clear.set(TripPlace::getStartTime, null); clears = true;
+    }
+    if (dto.containsKey("endTime") && place.getEndTime() == null) {
+      clear.set(TripPlace::getEndTime, null); clears = true;
+    }
+    if (dto.containsKey("notes") && place.getNotes() == null) {
+      clear.set(TripPlace::getNotes, null); clears = true;
+    }
+    if (clears) tripPlaceMapper.update(null, clear);
     return Map.of("place", tripDayService.toPlaceResponse(place));
   }
 

@@ -251,6 +251,7 @@ class Cleaner {
       const photoIds = idList(this.photos.map((p) => p.id));
       if (photoIds) del('photos', `DELETE FROM photos WHERE id IN ${photoIds};`);
       del('photos', `DELETE FROM photos WHERE trip_id IN ${tl};`);
+      del('trip_weather', `DELETE FROM trip_weather WHERE trip_id IN ${tl};`);   // FK → trips RESTRICT
       if (journalIds) del('trip_journals', `DELETE FROM trip_journals WHERE id IN ${journalIds};`);
       del('trip_journals', `DELETE FROM trip_journals WHERE trip_id IN ${tl};`);
       del('trip_budgets', `DELETE FROM trip_budgets WHERE trip_id IN ${tl};`);

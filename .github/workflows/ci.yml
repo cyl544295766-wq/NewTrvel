@@ -126,8 +126,8 @@ jobs:
         with:
           node-version: 22
 
-      - name: 前端行为测试（通知流 + AI 发送策略，node:test）
-        run: node --test apps/web/tests/notifications-stream.test.cjs apps/web/tests/ai-send-policy.test.cjs
+      - name: 前端行为测试（含离线下载与回网同步，node:test）
+        run: node --test apps/web/tests/*.test.cjs
 
       - name: 文档预览类型判定测试
         run: node apps/web/tests/doc-preview.test.cjs
