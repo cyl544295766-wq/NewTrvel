@@ -20,7 +20,7 @@
  */
 'use strict';
 
-const VERSION = 'v4';
+const VERSION = 'v5';
 const SHELL_CACHE = 'travelos-offline-shell-' + VERSION;
 
 /* 预缓存清单 = 离线阅读页的全部依赖（绝对路径；改 viewer 引用时必须同步这里）。
@@ -28,11 +28,11 @@ const SHELL_CACHE = 'travelos-offline-shell-' + VERSION;
 const SHELL_ASSETS = [
   '/offline-pack/',
   '/offline-pack/index.html',
-  '/assets/css/offline-pack.css?v=offline-4',
+  '/assets/css/offline-pack.css?v=offline-5',
   '/assets/css/theme.css?v=site-atlas-1',
   '/assets/js/theme-mode.js',
   '/assets/js/api.js?v=offline-accounts-3',
-  '/assets/js/offline-pack.js?v=offline-4',
+  '/assets/js/offline-pack.js?v=offline-5',
 ];
 
 self.addEventListener('install', (event) => {

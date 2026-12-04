@@ -2045,7 +2045,7 @@
     { id: 'bookings', label: '预订（酒店 / 机票 / 火车票 / 门票）' },
     { id: 'vouchers', label: '凭证信息（预订凭证视图）' },
     { id: 'documents', label: '证件与票据记录', hint: '其附件在下方单独勾选，默认不选' },
-    { id: 'packing', label: '打包清单（只读快照）' },
+    { id: 'packing', label: '打包清单（支持离线勾选）' },
     { id: 'weather', label: '天气快照', hint: '仅保存已获取数据，展示时标注获取时间' },
   ];
   function defaultSelections(manifest) {
@@ -2075,7 +2075,7 @@
     box.innerHTML =
       '<div class="op-row"><h3>离线出行包</h3><span class="op-status" id="opdStatus">未保存</span></div>' +
       '<div class="op-sub">首次点击保存；之后联网打开、回到前台、网络恢复、内容修改或点「立即同步」时' +
-      '自动检查云端更新。第一版离线只读，不支持离线修改、记账、结算或 AI 草稿应用。</div>' +
+      '自动检查云端更新。离线可勾选打包物品、修改地点时间和备注，回网后同步；不支持离线记账、结算或 AI 草稿应用。</div>' +
       '<div class="op-msg" id="opdMsg"></div>' +
       '<div class="op-scope" id="opdScope"></div>' +
       '<div class="op-total" id="opdTotal"></div>' +
@@ -2738,7 +2738,7 @@
         var view = await buildViewerView(tripId, rec);
         if (core.currentUserId() !== userId) return;
         renderViewer(root, tripId, meta, rec, view);
-        wireViewerActions(tripId, meta, rec);
+        wireViewerActions(tripId, meta, rec, view);
         // 打开阅读页 → 若有未同步修改则立即尝试同步（联网时）
         if (isOnlineNow() && view.ops.length) {
           core.syncPending(tripId, {}).catch(function () {});
@@ -3007,7 +3007,7 @@
     });
   }
 
-  function wireViewerActions(tripId, meta, rec) {
+  function wireViewerActions(tripId, meta, rec, initialView) {
     var root = document.getElementById('opvRoot');
     var host = document.getElementById('opvAction');
     if (!root || !host) return;
@@ -3020,7 +3020,7 @@
     var boundUserId = core.currentUserId();
     var renderedVersion = meta.active.storageVersion || meta.active.version;
     var reloading = false;
-    var curView = null;          // 最近一次渲染的叠加视图（勾选取值用）
+    var curView = initialView;   // Include persisted edits immediately after opening/reloading.
     var opsOpen = false;         // 修改明细展开态（跨重绘保留）
 
     function refresh() {
@@ -3103,6 +3103,7 @@
       bar.hidden = !html;
     }
     function renderOpsPanel(ops) {
+      if (curView) curView.ops = ops;
       var panel = document.getElementById('opvOpsPanel');
       var body = document.getElementById('opvOpsBody');
       if (!panel || !body) return;
