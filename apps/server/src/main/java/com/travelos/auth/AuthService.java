@@ -242,6 +242,15 @@ public class AuthService {
     return Map.of("user", userService.toPublicUser(user));
   }
 
+  public void logout(javax.servlet.http.HttpServletRequest request) {
+    String token = AuthInterceptor.readToken(request, cookieName);
+    if (token == null) return;
+    Map<String, Object> claims = JwtUtil.verify(jwtSecret, token);
+    if (claims != null && claims.get("exp") instanceof Number expiry) {
+      userService.revokeToken(token, expiry.longValue());
+    }
+  }
+
   public ResponseCookie buildAuthCookie(String token) {
     return ResponseCookie.from(cookieName, token)
         .httpOnly(true)

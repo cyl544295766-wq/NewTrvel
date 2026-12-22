@@ -19,6 +19,25 @@ public class UserService {
     this.userMapper = userMapper;
   }
 
+  private String tokenHash(String token) {
+    try {
+      return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+          .digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  @Transactional
+  public void revokeToken(String token, long expiry) {
+    userMapper.revoke(tokenHash(token), expiry);
+    userMapper.purgeExpiredTokens();
+  }
+
+  public boolean isRevoked(String token) {
+    return userMapper.revoked(tokenHash(token));
+  }
+
   public User findByUsername(String username) {
     return userMapper.selectOne(new LambdaQueryWrapper<User>().eq(User::getUsername, username));
   }

@@ -60,12 +60,12 @@ public class AuthInterceptor implements HandlerInterceptor, HandlerMethodArgumen
 
   /** 校验 Bearer/Cookie 令牌；失败抛 {@link ApiException}，成功返回 true 并挂载 UserContext。 */
   private boolean authorize(@NonNull HttpServletRequest request) {
-    String token = readToken(request);
+    String token = readToken(request, cookieName);
     if (token == null) {
       throw ApiException.unauthorized("Unauthorized");
     }
     Map<String, Object> payload = JwtUtil.verify(jwtSecret, token);
-    if (payload == null) {
+    if (payload == null || userService.isRevoked(token)) {
       throw ApiException.unauthorized("Unauthorized");
     }
     Object sub = payload.get("sub");
@@ -100,7 +100,7 @@ public class AuthInterceptor implements HandlerInterceptor, HandlerMethodArgumen
     com.travelos.common.TripScopeContext.clear();
   }
 
-  private String readToken(HttpServletRequest request) {
+  static String readToken(HttpServletRequest request, String cookieName) {
     // 1. 优先从 Authorization: Bearer <token> 取（供跨域 / 静态前端用）
     String authHeader = request.getHeader("Authorization");
     if (authHeader != null && authHeader.startsWith("Bearer ")) {

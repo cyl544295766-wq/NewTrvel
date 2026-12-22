@@ -17,6 +17,7 @@ public final class JwtUtil {
   public static String sign(String secret, Map<String, Object> payload, long expiresInSeconds) {
     long nowSeconds = System.currentTimeMillis() / 1000;
     Map<String, Object> claims = new LinkedHashMap<>(payload);
+    claims.put("jti", java.util.UUID.randomUUID().toString());
     claims.put("iat", nowSeconds);
     claims.put("exp", nowSeconds + expiresInSeconds);
     String header = base64Url(toJson(Map.of("alg", "HS256", "typ", "JWT")).getBytes(StandardCharsets.UTF_8));
