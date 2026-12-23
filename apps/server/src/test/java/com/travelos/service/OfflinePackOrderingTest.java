@@ -52,7 +52,10 @@ class OfflinePackOrderingTest {
     when(packing.findAll("t","u")).thenReturn(Map.of("packingLists",List.of(new LinkedHashMap<>(
         Map.of("id","list","items",items)))));
     when(weather.selectList(any())).thenReturn(List.of());
-    OfflinePackService service=new OfflinePackService(trips,days,bookings,packing,documents,weather,files);
+    TripMemberService tripMemberService = org.mockito.Mockito.mock(TripMemberService.class);
+    when(tripMemberService.listMembers(anyString())).thenReturn(List.of());
+    com.travelos.mapper.UserMapper userMapper = org.mockito.Mockito.mock(com.travelos.mapper.UserMapper.class);
+    OfflinePackService service=new OfflinePackService(trips,days,bookings,packing,documents,tripMemberService,userMapper,weather,files);
     Map<String,Object> data=(Map<String,Object>)service.snapshot("t","u",null).get("data");
     List<Map<String,Object>> actualPlaces=(List<Map<String,Object>>)((List<Map<String,Object>>)data.get("days")).get(0).get("places");
     List<Map<String,Object>> actualItems=(List<Map<String,Object>>)((List<Map<String,Object>>)data.get("packing")).get(0).get("items");

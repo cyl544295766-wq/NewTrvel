@@ -29,7 +29,7 @@
   /* ================= 常量 ================= */
   var FORMAT = 2;                    // v2 removes embedded attachment bytes from record metadata.
   var DB_NAME = 'travelos-offline';
-  var DB_VERSION = 2;                // v2 增加 pending（离线修改待同步队列）存储
+  var DB_VERSION = 4;                // 统一由 offline-db.js 管理；此处仅供独立降级兼容。
   var CHECK_MIN_MS = 30000;          // 自动检查频率上限（单行程）
   var CHECK_DEBOUNCE_MS = 2000;      // 事件合并防抖
   var MAX_ROUNDS = 3;                // 快照一致性重试上限
@@ -259,6 +259,8 @@
       if (!data) return null;
       var s = selections || {};
       var out = { trip: data.trip };
+      // 离线记账元数据始终保留（与选择无关）
+      if (data.expenseMeta) out.expenseMeta = data.expenseMeta;
       if (s.itinerary !== false) out.days = data.days || [];
       function metadataOnly(rows, field) {
         return (rows || []).map(function (row) {
@@ -628,7 +630,7 @@
         delete states[tripId];
         setState(tripId, { reset: true, message: '已删除本机离线包（服务器旅行不受影响）', messageKind: 'ok' });
       };
-      return ready.then(function () { return storage.clearTrip(key); }).then(done, done);
+      return ready.then(function () { return storage.removeSnapshot(key); }).then(done);
     }
 
     /* ============================================================
@@ -770,6 +772,26 @@
             throw e;                       // 网络等错误按网络路径处理
           }
         }
+        // A denied day lock can mean either a missing day or loss of trip access.
+        async function accessLost() {
+          try {
+            await apiGet('/trips/' + tripId + '/offline/manifest');
+          } catch (error) {
+            if (error.status === 403 || error.status === 404) return true;
+            throw error;
+          }
+          return false;
+        }
+        async function clearRevokedTrip() {
+          assertSession(session);
+          var remaining = countOps(await storage.listOps(key)).total;
+          await storage.clearTrip(key);
+          assertSession(session);
+          var message = '行程已删除或访问权限被撤销：' + remaining + ' 条未同步修改无法提交，本机数据已清理';
+          setState(tripId, { reset: true, gone: true, message: message });
+          setSyncPhase(tripId, 'gone', message);
+          stop = 'gone';
+        }
         async function releaseHeldDays() {
           for (var d in heldDays) {
             if (heldDays[d] !== true) continue;
@@ -794,6 +816,21 @@
             try {
               lockOk = await acquireDayLock(op.tripDayId);
             } catch (e) {
+              if (e.status === 403 || e.status === 404) {
+                var lost = null;
+                try { lost = await accessLost(); } catch (probeError) { e = probeError; }
+                if (lost === true) { await clearRevokedTrip(); break; }
+                if (lost === false) {
+                  assertSession(session);
+                  await storage.updateOp(key, op.opId, { status: 'failed', nextAt: 0,
+                    lastError: '该行程日不存在或没有编辑权限，请核对后重试' });
+                  continue;
+                }
+              }
+              if (e.status === 401) {
+                setSyncPhase(tripId, 'auth-paused', '登录已过期，请重新登录后继续同步');
+                stop = 'auth'; break;
+              }
               if (!sessionCurrent(session)) { setSyncPhase(tripId, null); return syncStatus(tripId); }
               await storage.updateOp(key, op.opId, { status: 'inflight', attempts: attempts + 1,
                 nextAt: now() + syncBackoff(attempts), lastError: networkMsg(e) });
@@ -831,13 +868,8 @@
               stop = 'auth'; break;
             }
             if (!sessionCurrent(session)) { setSyncPhase(tripId, null); return syncStatus(tripId); }
-            if (st === 404) {
-              // 行程删除 / 权限撤销：沿用隐私清理策略，并明确说明未同步修改无法提交
-              var remaining = countOps(await storage.listOps(key)).total;
-              await storage.clearTrip(key);
-              setSyncPhase(tripId, 'gone',
-                '行程已删除或访问权限被撤销：' + remaining + ' 条未同步修改无法提交，本机数据已清理');
-              stop = 'gone'; break;
+            if (st === 404 || (st === 403 && await accessLost().catch(function () { return false; }))) {
+              await clearRevokedTrip(); break;
             }
             if (st === 403) {
               await storage.updateOp(key, op.opId, { status: 'failed',
@@ -1236,16 +1268,17 @@
 
   /* ================= 存储适配器 ================= */
   function idbOpen() {
+    if (global.TravelOSOfflineDB) return global.TravelOSOfflineDB.open();
+    // 仅供未加载公共管理器的测试/降级环境；正常页面始终走统一入口。
     return new Promise(function (resolve, reject) {
       var req = indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = function () {
         var db = req.result;
-        if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
-        if (!db.objectStoreNames.contains('data')) db.createObjectStore('data', { keyPath: 'key' });
-        if (!db.objectStoreNames.contains('attach')) db.createObjectStore('attach', { keyPath: 'key' });
-        // v2：离线修改待同步队列（op key = userId\0tripId\0opId，按账号+行程隔离）
-        if (!db.objectStoreNames.contains('pending')) db.createObjectStore('pending', { keyPath: 'key' });
+        ['meta', 'data', 'attach', 'pending', 'expense-drafts'].forEach(function (name) {
+          if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'key' });
+        });
       };
+      req.onblocked = function () { reject(new Error('离线数据库升级被其他标签页阻塞，请关闭其他页面后重试')); };
       req.onsuccess = function () {
         req.result.onversionchange = function () { req.result.close(); };
         resolve(req.result);
@@ -1587,20 +1620,43 @@
           });
         });
       },
-      clearTrip: async function (key) {
+      // 用户删除下载内容时保留离线修改与费用，包括结果未知的原始请求。
+      removeSnapshot: async function (key) {
+        var d = await db();
+        var tx = d.transaction(['meta', 'data', 'attach'], 'readwrite');
+        tx.objectStore('meta').delete(key);
+        ['data', 'attach'].forEach(function (name) {
+          tx.objectStore(name).delete(opRange(key));
+        });
+        await txDone(tx);
+        delete metaCache[key];
+      },
+      clearTrip: async function (key, userId, tripId) {
         delete metaCache[key];
         await delByPrefix('meta', key);
         await delByPrefix('data', key + '\u0000');
         await delByPrefix('attach', key + '\u0000');
         await delByPrefix('pending', opPrefix(key));     // 行程清理同时清未同步队列
+        var uid = userId || key.split('\u0000')[0];
+        var tid = tripId || key.split('\u0000')[1];
+        if (global.TravelOSExpenseDrafts) {
+          await global.TravelOSExpenseDrafts.clearDrafts(uid, tid);
+        } else if (global.TravelOSOfflineDB) {
+          // trip-detail 不加载费用 UI，撤权/删除时仍必须清除同行程草稿。
+          await global.TravelOSOfflineDB.clearTripDrafts(uid, tid);
+        }
       },
       clearUser: async function (userId) {
         Object.keys(metaCache).forEach(function (k) {
           if (k.indexOf(userId + '\u0000') === 0) delete metaCache[k];
         });
+        if (global.TravelOSOfflineDB) {
+          await global.TravelOSOfflineDB.clearUser(userId);
+          return;
+        }
         var d = await db();
-        var t = d.transaction(['meta', 'data', 'attach', 'pending'], 'readwrite');
-        ['meta', 'data', 'attach', 'pending'].forEach(function (name) {
+        var t = d.transaction(['meta', 'data', 'attach', 'pending', 'expense-drafts'], 'readwrite');
+        ['meta', 'data', 'attach', 'pending', 'expense-drafts'].forEach(function (name) {
           var prefix = userId + '\u0000';
           var cursor = t.objectStore(name).openCursor(IDBKeyRange.bound(prefix, prefix + '\uffff'));
           cursor.onsuccess = function () { var c = cursor.result; if (c) { c.delete(); c.continue(); } };
@@ -1738,6 +1794,12 @@
           delete pends[opKey(key, op.opId)];
           return Promise.resolve();
         } catch (e) { return Promise.reject(e); }
+      },
+      removeSnapshot: function (key) {
+        delete metas[key];
+        prefixDelete(datas, key + '\u0000');
+        prefixDelete(attaches, key + '\u0000');
+        return Promise.resolve();
       },
       clearTrip: function (key) {
         delete metas[key];
@@ -2001,19 +2063,10 @@
     if (coreRef) coreRef.invalidateAccount(uid);
     return getStorage().clearUser(uid).catch(function () {});
   }
-  /** 启动清扫：删除不属于当前账号的离线资料（切换账号场景；缓存键本身也按账号隔离） */
+  /** 账号数据由键空间天然隔离；页面启动绝不擅自删除其他账号资料。 */
   function sweepOtherAccounts() {
-    var uid = null;
-    try {
-      var raw = global.localStorage.getItem('travelos.user');
-      var u = raw ? JSON.parse(raw) : null;
-      uid = (u && u.id) || null;
-    } catch (e) {}
-    var st = getStorage();
-    return st.ready.then(function () {
-      var foreign = st.allMetas().filter(function (m) { return m.userId && uid && m.userId !== uid; });
-      return Promise.all(foreign.map(function (m) { return st.clearUser(m.userId); }));
-    }).catch(function () {});
+    // 保留旧入口避免页面改动；清理只能发生在用户确认的退出/换号流程中。
+    return Promise.resolve();
   }
 
   /* ============================================================
@@ -2075,7 +2128,7 @@
     box.innerHTML =
       '<div class="op-row"><h3>离线出行包</h3><span class="op-status" id="opdStatus">未保存</span></div>' +
       '<div class="op-sub">首次点击保存；之后联网打开、回到前台、网络恢复、内容修改或点「立即同步」时' +
-      '自动检查云端更新。离线可勾选打包物品、修改地点时间和备注，回网后同步；不支持离线记账、结算或 AI 草稿应用。</div>' +
+      '自动检查云端更新。离线可勾选打包物品、修改地点时间和备注，回网后同步；离线可新增费用草稿（仅保存在本机，联网确认后才正式入账）；不支持离线结算或 AI 草稿应用。</div>' +
       '<div class="op-msg" id="opdMsg"></div>' +
       '<div class="op-scope" id="opdScope"></div>' +
       '<div class="op-total" id="opdTotal"></div>' +
@@ -2101,9 +2154,40 @@
         ui.selCustomized = true;
       }
       renderDialog();
+    }).catch(function (error) {
+      if (!ui.overlay || ui.tripId !== tripId) return;
+      showDialogStorageError(error, tripId, ctx);
     });
     ensureServiceWorker().then(function (r) { if (!r.ok) { ui.swFail = r.reason; renderDialog(); } });
     refreshManifest();
+  }
+  function showDialogStorageError(error, tripId, ctx) {
+    var statusEl = document.getElementById('opdStatus');
+    var msgEl = document.getElementById('opdMsg');
+    var scopeEl = document.getElementById('opdScope');
+    var totalEl = document.getElementById('opdTotal');
+    var actEl = document.getElementById('opdActions');
+    var act2El = document.getElementById('opdActions2');
+    if (statusEl) { statusEl.textContent = '离线数据库不可用'; statusEl.setAttribute('data-state', 'error'); }
+    if (msgEl) {
+      msgEl.textContent = (error && error.message) || '离线数据库打开失败，请重试';
+      msgEl.setAttribute('data-kind', 'error');
+    }
+    if (scopeEl) scopeEl.innerHTML = '';
+    if (totalEl) totalEl.textContent = '';
+    if (act2El) act2El.innerHTML = '';
+    if (!actEl) return;
+    actEl.innerHTML = '';
+    var retry = el('button', 'op-btn op-btn-primary', '重试打开数据库');
+    retry.type = 'button';
+    retry.addEventListener('click', function () {
+      closeDialog();
+      // 失败的 ready Promise 不可复用；保留原数据，仅重建本页连接与核心实例。
+      sharedStorage = null;
+      coreRef = null;
+      openDialog(tripId, ctx);
+    });
+    actEl.appendChild(retry);
   }
   function dialogEsc(e) { if (e.key === 'Escape') closeDialog(); }
   function closeDialog() {
@@ -2355,11 +2439,11 @@
 
     if (hasPack && !busy && st.phase !== 'gone') {
       act2El.appendChild(mkBtn('删除本机离线包', 'op-btn-danger', function () {
-        if (!confirm('仅删除本机保存的离线副本，服务器上的旅行不受影响。确定删除？')) return;
+        if (!confirm('仅删除本机下载的行程和附件。待同步修改和费用草稿会保留，重新下载后可继续处理。确定删除？')) return;
         core.deletePack(ui.tripId).then(function () {
           ui.selections = null; ui.selCustomized = false;
           renderDialog(); refreshManifest();
-        });
+        }).catch(function () { alert('删除离线包失败，请重试'); });
       }));
     }
 
@@ -2414,6 +2498,9 @@
     if (mountedTripPage === tripId) {           // 重复挂载：只补一次检查
       return core.ready.then(function () {
         return core.checkVersion(tripId, { auto: true }).catch(function () {});
+      }).catch(function (error) {
+        if (btn) { btn.title = error.message || '离线数据库打开失败，点击查看并重试'; btn.dataset.opPhase = 'error'; }
+        return null;
       });
     }
     mountedTripPage = tripId;
@@ -2439,6 +2526,9 @@
       if (meta && meta.active && btn) {
         btn.classList.toggle('op-has-update', !!meta.pendingUpdate);
       }
+    }).catch(function (error) {
+      if (btn) { btn.title = error.message || '离线数据库打开失败，点击查看并重试'; btn.dataset.opPhase = 'error'; }
+      return null;
     });
   }
 
@@ -2746,7 +2836,15 @@
       });
     }).catch(function (e) {
       root.innerHTML = '<div class="op-banner" data-kind="error">读取本机离线数据失败：' +
-        esc((e && e.message) || e) + '</div>';
+        esc((e && e.message) || e) + '</div>' +
+        '<button type="button" class="op-btn op-btn-primary" id="opvRetryStorage">重试打开离线数据库</button>';
+      var retry = document.getElementById('opvRetryStorage');
+      if (retry) retry.onclick = function () {
+        if (global.TravelOSOfflineDB) global.TravelOSOfflineDB.close();
+        sharedStorage = null;
+        coreRef = null;
+        mountViewer();
+      };
     });
   }
 
@@ -2796,6 +2894,13 @@
       '<button type="button" class="op-btn op-btn-ghost" data-op-act="ops-close">收起</button></div>' +
       '<div class="op-opsbody" id="opvOpsBody">' +
       renderOpsPanelHtml(ops, data, ensureCore().findTarget) + '</div></div>');
+
+    /* 离线费用草稿（记一笔入口 + 草稿列表） */
+    html.push('<section class="op-sec" id="opvExpenseDrafts"><h2>费用草稿 ' +
+      '<span class="op-chip" id="opvDraftCount"></span>' +
+      '<button type="button" class="op-btn op-btn-primary" id="opvAddDraft" ' +
+      'style="float:right;padding:4px 12px;font-size:13px">+ 记一笔</button></h2>' +
+      '<div id="opvDraftList"><div class="op-empty">暂无草稿。点击「记一笔」添加离线费用草稿。</div></div></section>');
 
     if (data.days && data.days.length) {
       html.push('<section class="op-sec"><h2>每日行程与地点 <span class="op-chip">可编辑时间与备注</span></h2>');
@@ -2923,7 +3028,7 @@
 
     html.push('<div class="op-foot">这份离线包<b>支持在本机修改</b>：勾选/取消打包物品、修改已有地点的开始/结束时间与备注——' +
       '修改会先<b>保存在本机并标记「待同步」</b>，联网后按顺序自动提交（也可点「立即同步」）。' +
-      '<b>不支持</b>新增或删除地点、调整顺序与坐标、离线记账/结算、应用 AI 草稿；' +
+      '<b>不支持</b>新增或删除地点、调整顺序与坐标、离线结算、应用 AI 草稿（离线可新增费用草稿，联网确认后入账）；' +
       '预订、凭证、证件、天气与路线示意均为只读快照，路线<b>不是实时导航</b>。' +
       '服务器撤权或行程删除需联网后才能感知；完全离线期间显示最后一次同步的数据与本机待同步修改。</div>');
 
@@ -3032,6 +3137,9 @@
           ? (st.message || '行程已删除或访问权限已撤销，本机包已清理。')
           : '账号或访问权限已失效，请重新登录并联网核验。';
         root.innerHTML = '<div class="op-banner" data-kind="error">' + goneText + '</div>';
+        var form = document.getElementById('dfSave');
+        if (form) form.closest('[data-opv-draft-form]').remove();
+        global.dispatchEvent(new CustomEvent('travelos:offline-access-lost'));
         return;
       }
       var current = getStorage().getMeta(core.keyOf(boundUserId, tripId));
@@ -3170,6 +3278,7 @@
         if (core.currentUserId() !== boundUserId) return null;
         curView = view;
         renderViewer(root, tripId, pair.m, pair.r, view);
+        if (refreshDraftSection) refreshDraftSection();
         renderSyncBar(view.sync);
         renderOpsPanel(view.ops);
         return view;
@@ -3285,7 +3394,7 @@
     var onOnline = function () {
       probeServerOk(3).then(function (ok) {
         if (!ok) return;
-        core.scheduleCheck(tripId, { auto: true });
+        core.checkVersion(tripId, { auto: true, force: true }).catch(function () {});
         maybeSync();
       });
     };
@@ -3306,6 +3415,301 @@
       document.removeEventListener('visibilitychange', onVisible);
     };
     root._opvRerender = rerender;
+
+    /* ---------- 离线费用草稿（记一笔 / 列表 / 提交） ---------- */
+    var draftsApi = global.TravelOSExpenseDrafts;
+    // renderViewer replaces the entire root after edits and sync.
+    var refreshDraftSection = function () {
+      var errHost = document.getElementById('opvDraftList');
+      var errBtn = document.getElementById('opvAddDraft');
+      if (errHost) errHost.innerHTML = '<div class="op-empty" style="color:var(--ui-danger,#D2543A)">离线记账模块加载失败，请刷新页面重试。</div>';
+      if (errBtn) { errBtn.disabled = true; errBtn.textContent = '模块未加载'; }
+    };
+    if (!draftsApi) refreshDraftSection();
+    if (draftsApi) {
+      var userId = core.currentUserId();
+
+      var viewerEpoch = global.localStorage.getItem('travelos.offline.epoch.' + userId) || '';
+      function viewerCurrent() {
+        return core.currentUserId() === userId &&
+          (global.localStorage.getItem('travelos.offline.epoch.' + userId) || '') === viewerEpoch;
+      }
+      global.addEventListener('travelos:drafts-changed', renderDrafts);
+      var cleanupViewer = root._opvUnsub;
+      root._opvUnsub = function () {
+        global.removeEventListener('travelos:drafts-changed', renderDrafts);
+        cleanupViewer();
+      };
+      function draftChanged() {
+        global.dispatchEvent(new CustomEvent('travelos:drafts-changed'));
+        try { global.localStorage.setItem('travelos.drafts.updated', String(Date.now())); } catch (_) {}
+      }
+      function renderDrafts() {
+        if (!viewerCurrent()) return;
+        var host = document.getElementById('opvDraftList');
+        var chip = document.getElementById('opvDraftCount');
+        if (!host) return;
+        draftsApi.listDrafts(userId, tripId).then(function (list) {
+          if (!viewerCurrent() || !host.isConnected) return;
+          if (chip) {
+            var pending = list.filter(function (d) { return d.status !== 'submitted'; }).length;
+            chip.textContent = pending > 0 ? pending + ' 条待处理' : list.length + ' 条';
+          }
+          if (!list.length) {
+            host.innerHTML = '<div class="op-empty">暂无草稿。点击「记一笔」添加离线费用草稿。</div>';
+            return;
+          }
+          host.innerHTML = list.map(function (d) {
+            var statusText = { local: '仅保存在本机，尚未入账', submitting: '正在提交…',
+              submitted: '已入账', failed: '提交失败，可修正后重新确认',
+              'result-unknown': '提交结果待确认（已冻结）', 'auth-required': '登录已过期（原提交已冻结）' }[d.status] || d.status;
+            var statusColor = { local: 'var(--ui-muted,#888)', submitting: 'var(--ui-primary,#3B82F6)',
+              submitted: 'var(--ui-success,#22C55E)', failed: 'var(--ui-danger,#D2543A)',
+              'result-unknown': 'var(--ui-warning,#F59E0B)', 'auth-required': 'var(--ui-warning,#F59E0B)' }[d.status] || '';
+            return '<div class="op-place" data-version="' + d.version + '" data-draft-id="' + esc(d.draftId) + '" style="margin-bottom:8px">' +
+              '<div class="op-pbody">' +
+              '<div class="op-pname">' + esc(d.title || d.category) +
+              ' <b>' + esc(d.amount) + ' ' + esc(d.currency) + '</b></div>' +
+              '<div style="font-size:12px;color:' + statusColor + '">' + esc(statusText) + '</div>' +
+              (d.validation && d.validation.errors ?
+                '<div style="font-size:11px;color:var(--ui-danger,#D2543A)">' +
+                esc(d.validation.errors.join('；')) + '</div>' : '') +
+              '<div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap">' +
+              (d.status === 'local' || d.status === 'failed' ?
+                '<button type="button" class="op-btn op-btn-ghost" data-draft-act="edit" data-id="' + esc(d.draftId) + '" style="font-size:12px;padding:2px 8px">编辑</button>' +
+                '<button type="button" class="op-btn op-btn-ghost" data-draft-act="delete" data-id="' + esc(d.draftId) + '" style="font-size:12px;padding:2px 8px">删除</button>' : '') +
+              (d.status === 'local' || d.status === 'failed' ?
+                '<button type="button" class="op-btn op-btn-primary" data-draft-act="submit" data-id="' + esc(d.draftId) + '" style="font-size:12px;padding:2px 8px">确认入账</button>' : '') +
+              (d.status === 'result-unknown' || d.status === 'auth-required' ?
+                '<button type="button" class="op-btn op-btn-primary" data-draft-act="check" data-id="' + esc(d.draftId) + '" style="font-size:12px;padding:2px 8px">查询结果</button>' +
+                '<button type="button" class="op-btn op-btn-ghost" data-draft-act="submit" data-id="' + esc(d.draftId) + '" style="font-size:12px;padding:2px 8px">按原提交重试</button>' : '') +
+              (d.status === 'submitted' && d.expenseId ?
+                '<a class="op-btn op-btn-ghost" href="/expenses/?trip=' + encodeURIComponent(tripId) + '" style="font-size:12px;padding:2px 8px;text-decoration:none">查看费用</a>' : '') +
+              '</div></div></div>';
+          }).join('');
+        }).catch(function (e) {
+          host.innerHTML = '<div class="op-empty">草稿加载失败：' + esc(e.message) + '</div>';
+        });
+      }
+
+      function showDraftForm(existing) {
+        if (!viewerCurrent()) return;
+        // 获取离线快照中的 expenseMeta（成员/币种）
+        var expMeta = (curView && curView.data && curView.data.expenseMeta) || {};
+        var members = expMeta.members || [];
+        var currencies = (expMeta.currencies || ['CNY']).slice();
+        if (existing && currencies.indexOf(existing.currency) < 0) currencies.push(existing.currency);
+        if (!members.length) {
+          alert('离线包缺少成员信息，请联网更新离线包后再记账。');
+          return;
+        }
+        var overlay = document.createElement('div');
+        overlay.setAttribute('data-opv-draft-form', '');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100;display:flex;align-items:center;justify-content:center;padding:16px';
+        var isEdit = !!existing;
+        var curSplit = existing ? existing.splitType : 'equal';
+        var memberOpts = members.map(function (m) {
+          return '<option value="' + esc(m.userId) + '">' + esc(m.displayName || m.userId) + '</option>';
+        }).join('');
+        var curSel = function (uid) { return uid === (existing ? existing.payerUserId : userId) ? ' selected' : ''; };
+        overlay.innerHTML = '<div style="background:var(--ui-bg,#fff);border-radius:12px;padding:20px;max-width:440px;width:100%;max-height:85vh;overflow-y:auto">' +
+          '<h3 style="margin:0 0 12px">' + (isEdit ? '编辑草稿' : '记一笔（离线草稿）') + '</h3>' +
+          '<label style="display:block;margin-bottom:8px;font-size:13px">金额 *' +
+          '<input id="dfAmount" type="number" step="0.01" min="0.01" value="' + esc(existing ? existing.amount : '') + '" style="width:100%;padding:6px;border:1px solid var(--ui-border,#ddd);border-radius:6px;margin-top:2px"></label>' +
+          '<label style="display:block;margin-bottom:8px;font-size:13px">币种' +
+          '<select id="dfCurrency" style="width:100%;padding:6px;border:1px solid var(--ui-border,#ddd);border-radius:6px;margin-top:2px">' +
+          currencies.map(function (c) {
+            return '<option value="' + esc(c) + '"' + ((existing ? existing.currency : 'CNY') === c ? ' selected' : '') + '>' + esc(c) + '</option>';
+          }).join('') + '</select></label>' +
+          '<label style="display:block;margin-bottom:8px;font-size:13px">分类' +
+          '<select id="dfCategory" style="width:100%;padding:6px;border:1px solid var(--ui-border,#ddd);border-radius:6px;margin-top:2px">' +
+          ['food:餐饮', 'transport:交通', 'hotel:住宿', 'ticket:门票', 'shopping:购物', 'activity:活动', 'other:其他']
+            .map(function (s) {
+              var parts = s.split(':');
+              return '<option value="' + parts[0] + '"' + (existing && existing.category === parts[0] ? ' selected' : '') + '>' + parts[1] + '</option>';
+            }).join('') + '</select></label>' +
+          '<label style="display:block;margin-bottom:8px;font-size:13px">付款人' +
+          '<select id="dfPayer" style="width:100%;padding:6px;border:1px solid var(--ui-border,#ddd);border-radius:6px;margin-top:2px">' +
+          members.map(function (m) {
+            return '<option value="' + esc(m.userId) + '"' + curSel(m.userId) + '>' + esc(m.displayName || m.userId) + '</option>';
+          }).join('') + '</select></label>' +
+          '<label style="display:block;margin-bottom:8px;font-size:13px">标题' +
+          '<input id="dfTitle" value="' + esc(existing ? existing.title : '') + '" style="width:100%;padding:6px;border:1px solid var(--ui-border,#ddd);border-radius:6px;margin-top:2px"></label>' +
+          '<label style="display:block;margin-bottom:8px;font-size:13px">消费时间' +
+          '<input id="dfSpentAt" type="date" value="' + esc(existing && existing.spentAt ? String(existing.spentAt).slice(0, 10) : '') + '" style="width:100%;padding:6px;border:1px solid var(--ui-border,#ddd);border-radius:6px;margin-top:2px"></label>' +
+          '<label style="display:block;margin-bottom:8px;font-size:13px">备注' +
+          '<textarea id="dfNotes" rows="2" style="width:100%;padding:6px;border:1px solid var(--ui-border,#ddd);border-radius:6px;margin-top:2px">' + esc(existing ? existing.notes : '') + '</textarea></label>' +
+          '<label style="display:block;margin-bottom:4px;font-size:13px">分摊方式</label>' +
+          '<div style="display:flex;gap:6px;margin-bottom:8px">' +
+          ['equal:均摊', 'ratio:按比例', 'amount:按金额'].map(function (s) {
+            var parts = s.split(':');
+            return '<label style="font-size:12px"><input type="radio" name="dfSplit" value="' + parts[0] + '"' +
+              (curSplit === parts[0] ? ' checked' : '') + '> ' + parts[1] + '</label>';
+          }).join('') + '</div>' +
+          '<div id="dfSharesArea"></div>' +
+          '<div id="dfPreview" style="font-size:12px;margin-top:8px;color:var(--ui-muted,#888)"></div>' +
+          '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">' +
+          '<button type="button" id="dfCancel" class="op-btn op-btn-ghost">取消</button>' +
+          '<button type="button" id="dfSave" class="op-btn op-btn-primary">保存在本机</button>' +
+          '</div>' +
+          '<div id="dfMsg" style="font-size:12px;margin-top:8px;min-height:16px"></div></div>';
+        document.body.appendChild(overlay);
+
+        function renderSharesArea() {
+          var area = overlay.querySelector('#dfSharesArea');
+          var splitType = overlay.querySelector('input[name="dfSplit"]:checked').value;
+          if (splitType === 'equal') {
+            area.innerHTML = '<div style="font-size:12px;margin-bottom:8px">参与分摊成员：</div>' +
+              '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+              members.map(function (m) {
+                var checked = existing && (existing.shareUserIds || []).indexOf(m.userId) >= 0;
+                return '<label style="font-size:12px"><input type="checkbox" class="dfShareChk" value="' + esc(m.userId) + '"' + (checked ? ' checked' : '') + '> ' + esc(m.displayName || m.userId) + '</label>';
+              }).join('') + '</div>';
+          } else {
+            var rows = (existing && existing.shares && existing.shares.length) ? existing.shares : members.map(function (m) {
+              return { userId: m.userId, ratio: '1', shareAmount: '' };
+            });
+            area.innerHTML = '<table style="width:100%;font-size:12px"><tr><th>成员</th><th>' +
+              (splitType === 'ratio' ? '比例' : '金额') + '</th></tr>' +
+              rows.map(function (r, i) {
+                var name = (members.filter(function (m) { return m.userId === r.userId; })[0] || {}).displayName || r.userId;
+                return '<tr><td>' + esc(name) + '</td><td><input type="number" step="' +
+                  (splitType === 'ratio' ? '0.1' : '0.01') + '" min="0" class="dfShareVal" data-uid="' + esc(r.userId) + '" value="' +
+                  esc(splitType === 'ratio' ? (r.ratio || '') : (r.shareAmount || '')) + '" style="width:80px;padding:2px;border:1px solid var(--ui-border,#ddd);border-radius:4px"></td></tr>';
+              }).join('') + '</table>';
+          }
+          updatePreview();
+        }
+
+        function updatePreview() {
+          var amt = overlay.querySelector('#dfAmount').value.trim();
+          var splitType = overlay.querySelector('input[name="dfSplit"]:checked').value;
+          var draft = { amount: amt, splitType: splitType, payerUserId: overlay.querySelector('#dfPayer').value, memberIds: members.map(function (m) { return m.userId; }) };
+          if (splitType === 'equal') {
+            draft.shareUserIds = Array.prototype.slice.call(overlay.querySelectorAll('.dfShareChk:checked')).map(function (c) { return c.value; });
+          } else {
+            draft.shares = Array.prototype.slice.call(overlay.querySelectorAll('.dfShareVal')).map(function (inp) {
+              var obj = { userId: inp.getAttribute('data-uid') };
+              obj[splitType === 'ratio' ? 'ratio' : 'shareAmount'] = inp.value;
+              return obj;
+            });
+          }
+          try {
+            var preview = draftsApi.previewShares(draft);
+            var pv = overlay.querySelector('#dfPreview');
+            if (preview.length) {
+              pv.innerHTML = '分摊预览：' + preview.map(function (s) {
+                var name = (members.filter(function (m) { return m.userId === s.userId; })[0] || {}).displayName || s.userId;
+                return esc(name) + ' ' + s.shareAmount + ' ' + esc(overlay.querySelector('#dfCurrency').value);
+              }).join('、');
+            } else {
+              pv.textContent = '';
+            }
+          } catch (e) {}
+        }
+
+        renderSharesArea();
+        overlay.addEventListener('change', function (e) {
+          if (e.target.name === 'dfSplit') renderSharesArea();
+          else if (e.target.classList.contains('dfShareChk') || e.target.classList.contains('dfShareVal') || e.target.id === 'dfAmount' || e.target.id === 'dfCurrency' || e.target.id === 'dfPayer') updatePreview();
+        });
+
+        overlay.querySelector('#dfCancel').onclick = function () { overlay.remove(); };
+        overlay.querySelector('#dfSave').onclick = function () {
+          var msg = overlay.querySelector('#dfMsg');
+          var splitType = overlay.querySelector('input[name="dfSplit"]:checked').value;
+          var fields = {
+            amount: overlay.querySelector('#dfAmount').value.trim(),
+            currency: overlay.querySelector('#dfCurrency').value,
+            category: overlay.querySelector('#dfCategory').value,
+            payerUserId: overlay.querySelector('#dfPayer').value,
+            title: overlay.querySelector('#dfTitle').value.trim(),
+            notes: overlay.querySelector('#dfNotes').value.trim(),
+            spentAt: overlay.querySelector('#dfSpentAt').value,
+            splitType: splitType
+          };
+          if (splitType === 'equal') {
+            fields.shareUserIds = Array.prototype.slice.call(overlay.querySelectorAll('.dfShareChk:checked')).map(function (c) { return c.value; });
+          } else {
+            fields.shares = Array.prototype.slice.call(overlay.querySelectorAll('.dfShareVal')).map(function (inp) {
+              var obj = { userId: inp.getAttribute('data-uid') };
+              obj[splitType === 'ratio' ? 'ratio' : 'shareAmount'] = inp.value;
+              return obj;
+            });
+          }
+          var saveButton = overlay.querySelector('#dfSave');
+          if (saveButton.disabled) return;
+          saveButton.disabled = true;
+          Promise.resolve().then(function () {
+            return existing
+              ? draftsApi.updateDraft(userId, tripId, existing.draftId, fields, existing.version, expMeta, viewerEpoch)
+              : draftsApi.createDraft(userId, tripId, fields, expMeta, viewerEpoch);
+          }).then(function () {
+            msg.style.color = 'var(--ui-success,#22C55E)';
+            msg.textContent = '已保存在本机';
+            setTimeout(function () { overlay.remove(); draftChanged(); }, 600);
+          }).catch(function (err) {
+            saveButton.disabled = false;
+            msg.style.color = 'var(--ui-danger,#D2543A)';
+            if (err.message === 'version-conflict') {
+              msg.textContent = '此草稿已被其他标签页修改，请刷新后重试';
+            } else if (err.message === 'draft-frozen') {
+              msg.textContent = '草稿正在提交中，无法编辑';
+            } else {
+              msg.textContent = '保存失败：' + err.message;
+            }
+          });
+        };
+      }
+
+      // 绑定按钮
+      function bindDraftSection() {
+        var addBtn = document.getElementById('opvAddDraft');
+        if (addBtn) addBtn.onclick = function () { showDraftForm(null); };
+
+        // 事件委托（编辑/删除/提交/查询）
+        document.getElementById('opvDraftList').onclick = function (e) {
+          if (!viewerCurrent()) return;
+          var btn = e.target.closest('[data-draft-act]');
+          if (!btn) return;
+          var act = btn.getAttribute('data-draft-act');
+          var draftId = btn.getAttribute('data-id');
+          var version = Number(btn.closest('[data-version]').dataset.version);
+          if (act === 'edit') {
+            draftsApi.getDraft(userId, tripId, draftId).then(function (d) {
+              if (d) showDraftForm(d);
+            });
+          } else if (act === 'delete') {
+            if (confirm('确定删除这条草稿？')) {
+              draftsApi.deleteDraft(userId, tripId, draftId, version, viewerEpoch).then(draftChanged).catch(function (err) {
+                alert(err.message); renderDrafts();
+              });
+            }
+          } else if (act === 'submit') {
+            if (!isOnlineNow()) {
+              alert('当前离线，无法提交。请联网后在「费用草稿」中确认入账。');
+              return;
+            }
+            if (global.TravelOSExpenseConfirm) global.TravelOSExpenseConfirm.open(tripId);
+            else alert('确认中心未加载，请刷新后重试。');
+          } else if (act === 'check') {
+            if (global.TravelOSExpenseConfirm) global.TravelOSExpenseConfirm.open(tripId);
+          }
+        };
+
+      }
+      refreshDraftSection = function () {
+        bindDraftSection();
+        renderDrafts();
+      };
+      bindDraftSection();
+      draftsApi.recoverSubmitting(userId, tripId).then(renderDrafts).catch(function (e) {
+        var host = document.getElementById('opvDraftList');
+        if (host) host.innerHTML = '<div class="op-empty">草稿数据库打开失败：' + esc(e.message) + '</div><button type="button" class="op-btn" id="opvRetryDrafts">重试</button>';
+        var retry = document.getElementById('opvRetryDrafts');
+        if (retry) retry.onclick = function () { if (global.TravelOSOfflineDB) global.TravelOSOfflineDB.close(); renderDrafts(); };
+      });
+    }
   }
 
   /* ============================================================

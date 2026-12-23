@@ -815,36 +815,34 @@ public class TripExpenseService {
         splitType == null ? "equal" : splitType);
   }
 
+  static long cumulativeCents(long cents, BigDecimal cumulative, BigDecimal sum) {
+    return BigDecimal.valueOf(cents).multiply(cumulative).divide(sum, 0, RoundingMode.HALF_UP).longValueExact();
+  }
+
   /** 按比例：累计比例四舍五入差分，保证合计精确等于总额。 */
   private List<Map<String, String>> ratioShares(String tripId, String payerUserId, long amountCents,
       List<Map<String, String>> entries) {
     validateExpenseMembers(tripId, payerUserId, entries.stream()
         .map(entry -> entry.get("userId")).toList());
-    double sum = 0;
+    List<BigDecimal> ratios = new ArrayList<>();
     for (Map<String, String> entry : entries) {
-      double ratio;
-      try {
-        ratio = Double.parseDouble(entry.get("ratio"));
-      } catch (NumberFormatException ex) {
-        throw ApiException.badRequest("分摊比例格式不正确");
+      String raw = entry.get("ratio").trim();
+      if (!raw.matches("[0-9]+(?:[.][0-9]{1,12})?")) {
+        throw ApiException.badRequest("分摊比例须为非负数，最多 12 位小数");
       }
-      if (Double.isNaN(ratio) || Double.isInfinite(ratio) || ratio < 0) {
-        throw ApiException.badRequest("分摊比例不能为负数");
-      }
-      sum += ratio;
+      ratios.add(new BigDecimal(raw));
     }
-    if (sum <= 0) {
+    BigDecimal sum = ratios.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+    if (sum.signum() <= 0) {
       throw ApiException.badRequest("分摊比例之和必须大于 0");
     }
     List<Map<String, String>> shares = new ArrayList<>();
     long cumulative = 0;
-    double ratioCumulative = 0;
+    BigDecimal ratioCumulative = BigDecimal.ZERO;
     for (int index = 0; index < entries.size(); index++) {
       Map<String, String> entry = entries.get(index);
-      ratioCumulative += Double.parseDouble(entry.get("ratio"));
-      long target = index == entries.size() - 1
-          ? amountCents
-          : Math.round(amountCents * (ratioCumulative / sum));
+      ratioCumulative = ratioCumulative.add(ratios.get(index));
+      long target = cumulativeCents(amountCents, ratioCumulative, sum);
       long cents = target - cumulative;
       cumulative = target;
       shares.add(Map.of("userId", entry.get("userId"), "shareAmount", centsToString(cents)));
@@ -1006,16 +1004,21 @@ public class TripExpenseService {
     }
   }
 
-  /** 均分：前面成员拿整除部分，最后一人兜底尾差。 */
+  /** 均分：前面成员拿整除部分，最后一人兜底尾差；重复成员必须显式修正。 */
   private List<Map<String, String>> calculateShares(long amountCents, List<String> userIds) {
-    List<String> uniqueUserIds = new ArrayList<>(new LinkedHashSet<>(userIds));
-    long base = amountCents / uniqueUserIds.size();
+    Set<String> seen = new LinkedHashSet<>();
+    for (String userId : userIds) {
+      if (!seen.add(userId)) {
+        throw ApiException.badRequest("分摊成员不能重复");
+      }
+    }
+    long base = amountCents / userIds.size();
     long allocated = 0;
     List<Map<String, String>> shares = new ArrayList<>();
-    for (int index = 0; index < uniqueUserIds.size(); index++) {
-      long cents = index == uniqueUserIds.size() - 1 ? amountCents - allocated : base;
+    for (int index = 0; index < userIds.size(); index++) {
+      long cents = index == userIds.size() - 1 ? amountCents - allocated : base;
       allocated += cents;
-      shares.add(Map.of("userId", uniqueUserIds.get(index),
+      shares.add(Map.of("userId", userIds.get(index),
           "shareAmount", centsToString(cents)));
     }
     return shares;
@@ -1263,6 +1266,9 @@ public class TripExpenseService {
       BigDecimal value = new BigDecimal(amount == null ? "" : amount.trim());
       if (value.signum() < 0) {
         throw ApiException.badRequest("金额不能小于 0");
+      }
+      if (value.stripTrailingZeros().scale() > 2) {
+        throw ApiException.badRequest("金额最多保留两位小数");
       }
       long cents = toCentsQuiet(value);
       if (!allowZero && cents == 0) {

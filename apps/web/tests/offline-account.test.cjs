@@ -35,7 +35,7 @@ function pageWithoutOfflineUi(legacy=false){
   const context={console,setTimeout,clearTimeout,CustomEvent:class{constructor(type,options){this.type=type;this.detail=options.detail}},
     dispatchEvent:event=>{events.push(event);return true;},document:{readyState:'loading',addEventListener(){}},
     location:{replace(url){context.redirect=url}},sessionStorage:{removeItem(){}},
-    confirm:()=>{context.confirmed=(context.confirmed||0)+1;return true;},
+    confirm:message=>{context.confirmed=(context.confirmed||0)+1;context.lastConfirmation=message;return true;},
     localStorage:{getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)},
     fetch:async()=>({ok:true,status:200,text:async()=>'{}'}),
     IDBKeyRange:{bound:(lower,upper)=>({lower,upper})},
@@ -91,9 +91,60 @@ test('旧账号的迟到401响应不能清除新账号登录态',async()=>{
   const p=pageWithoutOfflineUi();let complete;
   p.context.fetch=()=>new Promise(resolve=>{complete=resolve;});
   const request=vm.runInContext("apiFetch('/trips/old/offline/manifest')",p.context).catch(error=>error.status);
-  vm.runInContext("setAuth('new-synthetic-token',{id:'B'})",p.context);
+  await vm.runInContext("setAuth('new-synthetic-token',{id:'B'})",p.context);
   complete({ok:false,status:401,text:async()=>'{}'});
   assert.equal(await request,401);
   assert.equal(JSON.parse(p.values.get('travelos.user')).id,'B');
   assert.equal(p.values.get('travelos.token'),'new-synthetic-token');
+});
+
+
+function installDraftSummary(p){
+  const drafts=new Map([
+    ['A\0trip\0local',{status:'local'}],
+    ['A\0trip\0unknown',{status:'result-unknown'}],
+    ['A\0trip\0submitted',{status:'submitted'}],
+    ['B\0trip\0local',{status:'local'}],
+  ]);
+  p.stores['expense-drafts']=drafts;
+  p.context.TravelOSOfflineDB={
+    async pendingSummary(userId){
+      const rows=[...drafts].filter(([key])=>key.startsWith(userId+'\0')).map(([,row])=>row);
+      const pendingRows=[...p.stores.pending.keys()].filter(key=>key.startsWith(userId+'\0'));
+      const unknown=rows.filter(row=>['submitting','result-unknown','auth-required'].includes(row.status)).length;
+      const unsubmitted=rows.filter(row=>row.status!=='submitted').length;
+      return {changes:pendingRows.length,drafts:unsubmitted,unknown,total:pendingRows.length+unsubmitted};
+    },
+    async clearUser(userId){
+      for(const store of Object.values(p.stores))for(const key of [...store.keys()])if(key.startsWith(userId+'\0'))store.delete(key);
+    },
+  };
+}
+
+test('退出提示分别统计修改、未入账和未知费用，已入账不计待处理',async()=>{
+  const p=pageWithoutOfflineUi();installDraftSummary(p);
+  const summary=await vm.runInContext("pendingOfflineSummary('A')",p.context);
+  assert.deepEqual(summary,{changes:1,drafts:2,unknown:1,total:3});
+  await vm.runInContext('performLogout()',p.context);
+  assert.match(p.context.lastConfirmation,/待同步修改：1 条/);
+  assert.match(p.context.lastConfirmation,/未入账费用草稿：2 条/);
+  assert.match(p.context.lastConfirmation,/结果待确认费用：1 条/);
+  assert.match(p.context.lastConfirmation,/可能已经入账/);
+  assert.equal([...p.stores['expense-drafts'].keys()].some(k=>k.startsWith('A\0')),false);
+  assert.equal([...p.stores['expense-drafts'].keys()].some(k=>k.startsWith('B\0')),true);
+});
+
+test('取消退出或换号不改变登录态、会话世代或任何草稿',async()=>{
+  for(const action of ['logout','switch']){
+    const p=pageWithoutOfflineUi();installDraftSummary(p);
+    p.context.confirm=message=>{p.context.lastConfirmation=message;return false;};
+    const before=JSON.stringify([...p.stores['expense-drafts']]);
+    const result=await vm.runInContext(action==='logout'?'performLogout()':"setAuth('token-B',{id:'B'})",p.context);
+    if(action==='switch')assert.equal(result,false);
+    assert.equal(p.values.get('travelos.token'),'synthetic-token');
+    assert.equal(JSON.parse(p.values.get('travelos.user')).id,'A');
+    assert.equal(p.values.has('travelos.offline.epoch.A'),false);
+    assert.equal(JSON.stringify([...p.stores['expense-drafts']]),before);
+    assert.equal(p.context.redirect,undefined);
+  }
 });

@@ -48,18 +48,23 @@ public class OfflinePackService {
   private final BookingService bookingService;
   private final PackingListService packingListService;
   private final TravelDocumentService travelDocumentService;
+  private final TripMemberService tripMemberService;
+  private final com.travelos.mapper.UserMapper userMapper;
   private final TripWeatherMapper tripWeatherMapper;
   private final FileStorageService fileStorage;
 
   public OfflinePackService(TripService tripService, TripDayService tripDayService,
       BookingService bookingService, PackingListService packingListService,
-      TravelDocumentService travelDocumentService, TripWeatherMapper tripWeatherMapper,
-      FileStorageService fileStorage) {
+      TravelDocumentService travelDocumentService, TripMemberService tripMemberService,
+      com.travelos.mapper.UserMapper userMapper,
+      TripWeatherMapper tripWeatherMapper, FileStorageService fileStorage) {
     this.tripService = tripService;
     this.tripDayService = tripDayService;
     this.bookingService = bookingService;
     this.packingListService = packingListService;
     this.travelDocumentService = travelDocumentService;
+    this.tripMemberService = tripMemberService;
+    this.userMapper = userMapper;
     this.tripWeatherMapper = tripWeatherMapper;
     this.fileStorage = fileStorage;
   }
@@ -124,6 +129,9 @@ public class OfflinePackService {
     data.put("trip", subset(tripFull, "id", "title", "description", "destination",
         "startDate", "endDate", "status"));
 
+    // 离线记账所需数据：成员 ID + 显示名 + 币种 + 分摊配置（不缓存隐私资料）
+    data.put("expenseMeta", buildExpenseMeta(tripId, userId));
+
     // 每日行程与地点（服务内已按 dayIndex / sortOrder 排序；再按 id 兜底保证稳定）
     Map<String, Object> daysRes = tripDayService.findAll(tripId, userId);
     List<Map<String, Object>> days = new ArrayList<>((List<Map<String, Object>>) daysRes.get("days"));
@@ -182,6 +190,37 @@ public class OfflinePackService {
     data.put("attachments", collectAttachments(bookings, documents));
 
     return data;
+  }
+
+  /** 离线记账元数据：成员 ID+显示名 + 币种列表 + 分摊配置（不缓存邮箱/手机号等隐私）。 */
+  private Map<String, Object> buildExpenseMeta(String tripId, String userId) {
+    Map<String, Object> meta = new LinkedHashMap<>();
+    // 成员（仅 ID + 显示名，不缓存邮箱/手机号）
+    List<Map<String, Object>> members = tripMemberService.listMembers(tripId).stream()
+        .map(m -> {
+          Map<String, Object> entry = new LinkedHashMap<>();
+          entry.put("userId", m.getUserId());
+          entry.put("displayName", userDisplayName(m.getUserId()));
+          return entry;
+        })
+        .toList();
+    meta.put("members", members);
+    // 可用币种（现有前端 datalist 的固定列表）
+    meta.put("currencies", List.of("CNY", "USD", "EUR", "JPY", "HKD", "GBP", "AUD", "KRW"));
+    // 分摊方式（现有三种）
+    meta.put("splitTypes", List.of("equal", "ratio", "amount"));
+    // 快照版本（旧版离线包缺此字段时提示联网更新）
+    meta.put("version", 1);
+    return meta;
+  }
+
+  private String userDisplayName(String userId) {
+    try {
+      com.travelos.entity.User user = userMapper.selectById(userId);
+      return user == null ? null : user.getDisplayName();
+    } catch (Exception ex) {
+      return null;
+    }
   }
 
   private Map<String, Object> weatherSnapshot(String tripId) {

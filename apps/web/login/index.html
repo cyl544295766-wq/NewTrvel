@@ -428,7 +428,7 @@
 
 </main>
 
-<script src="../assets/js/api.js?v=offline-accounts-3"></script>
+<script src="../assets/js/offline-db.js?v=offline-8"></script><script src="../assets/js/api.js?v=offline-accounts-4"></script>
 <script>window.TravelOSPetAuto = false;</script>
 <script src="../assets/js/pet.js?v=ai-receipt"></script>
 <script>
@@ -646,12 +646,14 @@
             }
           }
         }
+        var authSaved;
         if (!token) {
           // 后端没返回 token 时回退到 cookie-only 模式（标记已登录，跳转后由 /auth/me 校验）
-          setAuth('cookie', user || { username: u });
+          authSaved = await setAuth('cookie', user || { username: u });
         } else {
-          setAuth(token, user || { username: u });
+          authSaved = await setAuth(token, user || { username: u });
         }
+        if (!authSaved) return; // 用户取消换号：保留原账号及全部本机数据。
         var target = consumeRedirect('/home/');
         location.replace(target);
       } catch (err) {

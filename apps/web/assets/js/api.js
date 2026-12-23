@@ -18,26 +18,20 @@ function invalidateOfflineSession(userId) {
   }
 }
 
-/** Remove this account's local data (pack + queue) in one transaction; does not load the offline UI. */
+/** 清理当前账号全部离线数据；公共管理器保证包含 expense-drafts 且按事务提交。 */
 function forgetOfflineAccount(userId) {
   if (!userId) return Promise.resolve();
   invalidateOfflineSession(userId);
+  if (window.TravelOSOfflineDB) return window.TravelOSOfflineDB.clearUser(userId);
   if (typeof indexedDB === 'undefined') return Promise.resolve();
+  // 旧页面降级路径：不指定版本，不触发升级；只清理已有 store。
   return new Promise((resolve, reject) => {
-    // 不指定版本：打开既有库（v2 含 pending 队列）；库不存在时按 v1 建全 store，
-    // 后续以 DB_VERSION 打开时升级回调会幂等补齐 —— 绝不在升级路径上抛 VersionError。
     const request = indexedDB.open('travelos-offline');
-    const STORES = ['meta', 'data', 'attach', 'pending'];
-    request.onupgradeneeded = () => {
-      for (const name of STORES) {
-        if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name, { keyPath: 'key' });
-      }
-    };
+    const STORES = ['meta', 'data', 'attach', 'pending', 'expense-drafts'];
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const db = request.result;
       db.onversionchange = () => db.close();
-      // Older databases have no queue yet. Clear every existing store without reopening recursively.
       const existing = STORES.filter((n) => db.objectStoreNames.contains(n));
       if (!existing.length) { db.close(); resolve(); return; }
       const tx = db.transaction(existing, 'readwrite');
@@ -52,31 +46,36 @@ function forgetOfflineAccount(userId) {
   });
 }
 
-/**
- * 统计某账号在离线库中未同步的修改条数（登出/换号前提示用）。
- * 库或 store 不存在 → 0（不抛错，绝不阻断登录/登出流程）。
- */
+/** 分类统计待同步修改、未入账草稿和结果未知费用；已入账记录永远不计入。 */
+function pendingOfflineSummary(userId) {
+  const empty = { changes: 0, drafts: 0, unknown: 0, total: 0 };
+  if (!userId) return Promise.resolve(empty);
+  if (window.TravelOSOfflineDB) {
+    return window.TravelOSOfflineDB.pendingSummary(userId).catch(() => empty);
+  }
+  return Promise.resolve(empty);
+}
+
 function pendingOfflineCount(userId) {
-  if (!userId || typeof indexedDB === 'undefined') return Promise.resolve(0);
-  return new Promise((resolve) => {
-    let request;
-    try { request = indexedDB.open('travelos-offline'); } catch (_) { return resolve(0); }
-    request.onerror = () => resolve(0);
-    request.onupgradeneeded = () => { /* 只读统计：不在此创建/改动任何 store */ };
-    request.onsuccess = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains('pending')) { db.close(); return resolve(0); }
-      const tx = db.transaction(['pending'], 'readonly');
-      const store = tx.objectStore('pending');
-      let req;
-      try {
-        req = store.count(IDBKeyRange.bound(userId + '\u0000', userId + '\u0001'));
-      } catch (_) { db.close(); return resolve(0); }
-      req.onsuccess = () => { const n = req.result || 0; db.close(); resolve(n); };
-      req.onerror = () => { db.close(); resolve(0); };
-      tx.onabort = () => { db.close(); resolve(0); };
-    };
-  });
+  return pendingOfflineSummary(userId).then((summary) => summary.total);
+}
+
+function offlineConfirmMessage(summary, action) {
+  return '本机还有未完成的离线工作：\n' +
+    '· 待同步修改：' + summary.changes + ' 条\n' +
+    '· 未入账费用草稿：' + summary.drafts + ' 条（含结果待确认）\n' +
+    '· 结果待确认费用：' + summary.unknown + ' 条\n\n' +
+    '结果未知的费用可能已经入账，' + action + '不会撤销已发出的服务端请求。' +
+    '确认后仅清除当前账号在本机的离线资料，已同步/已入账内容不受影响。\n\n确定' + action + '吗？';
+}
+
+/** 在任何登录态改变之前确认；取消时不轮换会话、不清数据、不写新账号。 */
+async function prepareAccountChange(previous, next, action) {
+  if (!previous || !previous.id || !next || !next.id || previous.id === next.id) return true;
+  const summary = await pendingOfflineSummary(previous.id);
+  if (summary.total > 0 && !confirm(offlineConfirmMessage(summary, action || '切换账号'))) return false;
+  await forgetOfflineAccount(previous.id);
+  return true;
 }
 
 /** 读取当前 token（无则 null） */
@@ -84,18 +83,20 @@ function getToken() {
   return localStorage.getItem(TOKEN_KEY);
 }
 
-/** 写入 token + 用户信息（登录、注册成功后调用） */
-function setAuth(token, user) {
+/** 写入 token + 用户信息；换号必须先完成确认与旧账号清理。 */
+async function setAuth(token, user) {
   const previous = getCurrentUser();
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  if (user)  localStorage.setItem(USER_KEY, JSON.stringify(user));
   if (previous && previous.id && user && user.id !== previous.id) {
-    forgetOfflineAccount(previous.id).catch(() => {});
+    const approved = await prepareAccountChange(previous, user, '切换账号');
+    if (!approved) return false;
   }
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
   // 登录/注册响应同时下发了 HttpOnly Cookie（后端 AuthController），本轮会话无需再补建
   if (token && token !== 'cookie') {
     try { sessionStorage.setItem(SESSION_KEY, '1'); } catch (_) { /* 忽略隐私模式 */ }
   }
+  return true;
 }
 
 /** 清除登录态（登出/注销） */
@@ -267,12 +268,10 @@ async function performLogout(opts = {}) {
   const logoutUser = getCurrentUser();
   // 未同步修改提示：必须在任何清理/失效动作之前（取消 → 完全不执行登出）
   if (!opts.pendingConfirmed) {
-    const pending = await pendingOfflineCount(logoutUser && logoutUser.id).catch(() => 0);
-    if (pending > 0) {
-      const ok = confirm(
-        '本机还有 ' + pending + ' 条修改尚未同步到云端。\n\n' +
-        '退出后这些修改将被清除且无法恢复（已同步的内容不受影响）。\n\n确定退出吗？');
-      if (!ok) return;                       // 取消：保持登录态与本机数据原样
+    const summary = await pendingOfflineSummary(logoutUser && logoutUser.id);
+    if (summary.total > 0) {
+      const ok = confirm(offlineConfirmMessage(summary, '退出登录'));
+      if (!ok) return; // 取消：不轮换会话、不清数据、不改变登录态。
       opts.pendingConfirmed = true;
     }
   }
@@ -315,12 +314,9 @@ async function performLogout(opts = {}) {
       el.addEventListener('click', async function () {
         if (el.dataset.logoutBusy) return;
         var user = getCurrentUser();
-        var pending = await pendingOfflineCount(user && user.id).catch(function () { return 0; });
+        var summary = await pendingOfflineSummary(user && user.id);
         var msg = '退出当前账户？需要重新登录才能继续使用。';
-        if (pending > 0) {
-          msg = '本机还有 ' + pending + ' 条修改尚未同步到云端。\n\n' +
-            '退出后这些修改将被清除且无法恢复（已同步的内容不受影响）。\n\n确定退出吗？';
-        }
+        if (summary.total > 0) msg = offlineConfirmMessage(summary, '退出登录');
         if (!confirm(msg)) return;           // 取消 → 不执行任何登出动作
         el.dataset.logoutBusy = '1';
         try {

@@ -462,8 +462,14 @@ public class TravelStatsService {
           debtors.add(new long[]{index, -net});
         }
       }
-      creditors.sort((left, right) -> Long.compare(right[1], left[1]));
-      debtors.sort((left, right) -> Long.compare(right[1], left[1]));
+      creditors.sort((left, right) -> {
+        int cmp = Long.compare(right[1], left[1]);
+        return cmp != 0 ? cmp : Long.compare(left[0], right[0]);
+      });
+      debtors.sort((left, right) -> {
+        int cmp = Long.compare(right[1], left[1]);
+        return cmp != 0 ? cmp : Long.compare(left[0], right[0]);
+      });
       int ci = 0;
       int di = 0;
       while (ci < creditors.size() && di < debtors.size()) {

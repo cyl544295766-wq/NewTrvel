@@ -113,6 +113,7 @@ function makeEnv(over) {
     if (p.indexOf('/edit-lock') >= 0) {
       calls.locks.push(p);
       if (server.lockMode === 'held') httpErr(409);
+      if (server.lockMode === 'denied') httpErr(403);
       return { locked: true, heldByMe: true };
     }
     throw new Error('unexpected apiPost: ' + p);
@@ -438,6 +439,21 @@ test('8 目标删除 → blocked（不自动重建）；404 行程删除 → 清
   assert.match(s.message, /2 条未同步修改无法提交/, '明确说明无法提交的条数: ' + s.message);
   assert.equal(env2.storage.getMeta(env2.key()), null, '本机包已清理（沿用隐私清理）');
   assert.equal((await env2.storage.listOps(env2.key())).length, 0, '队列一并清理');
+});
+
+test('地点锁被拒时用行程清单区分撤权与单日拒绝', async () => {
+  for (const revoked of [true, false]) {
+    const env = makeEnv();
+    await seedPack(env);
+    await env.core.saveLocalEdit('T1', { type: 'place.update', targetId: 'p1', fields: { notes: 'offline' } });
+    env.server.lockMode = 'denied';
+    env.server.status404 = revoked;
+    const status = await env.core.syncPending('T1', {});
+    assert.equal(status.phase, revoked ? 'gone' : 'attention');
+    assert.equal(Boolean(env.storage.getMeta(env.key())), !revoked);
+    assert.equal((await env.storage.listOps(env.key())).length, revoked ? 0 : 1);
+    assert.equal(env.calls.ops.length, 0);
+  }
 });
 
 test('9 401 → 暂停提示重登、队列保留；同账号恢复后继续', async () => {

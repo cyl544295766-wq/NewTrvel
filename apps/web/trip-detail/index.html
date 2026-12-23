@@ -799,8 +799,10 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="../assets/js/api.js?v=offline-accounts-3"></script><script>try{if(((window.getCurrentUser?getCurrentUser():null)||{}).role!=="super_admin"){document.documentElement.setAttribute("data-hide-admin","1")}}catch(e){}</script>
-<script src="../assets/js/offline-pack.js?v=offline-5"></script>
+<script src="../assets/js/offline-db.js?v=offline-9"></script><script src="../assets/js/api.js?v=offline-accounts-4"></script><script>try{if(((window.getCurrentUser?getCurrentUser():null)||{}).role!=="super_admin"){document.documentElement.setAttribute("data-hide-admin","1")}}catch(e){}</script>
+<script src="../assets/js/offline-pack.js?v=offline-12"></script>
+<script src="../assets/js/offline-expense-drafts.js?v=drafts-4"></script>
+<script src="../assets/js/expense-confirm.js?v=drafts-6"></script>
 <script src="../assets/js/ai-planning.js?v=1"></script>
 <script src="../assets/js/pet.js?v=ai-receipt"></script>
 <script src="../assets/js/trip-recap.js?v=1"></script>
@@ -1530,6 +1532,14 @@
       var tid = e && e.detail && e.detail.tripId;
       if (!tid || tid === tripId) loadAll();
     });
+
+    /* ===== 离线费用草稿：回网提醒 + 确认入账中心 ===== */
+    window.addEventListener('travelos:expenses-changed', function (event) {
+      if (!event.detail || !event.detail.tripId || event.detail.tripId === tripId) loadAll();
+    });
+    if (window.TravelOSExpenseConfirm) {
+      try { TravelOSExpenseConfirm.mount({}); } catch (e) {}
+    }
 
     loadAll();
   })();

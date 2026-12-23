@@ -701,7 +701,7 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<script src="../assets/js/api.js?v=offline-accounts-3"></script><script>try{if(((window.getCurrentUser?getCurrentUser():null)||{}).role!=="super_admin"){document.documentElement.setAttribute("data-hide-admin","1")}}catch(e){}</script>
+<script src="../assets/js/offline-db.js?v=offline-9"></script><script src="../assets/js/api.js?v=offline-accounts-4"></script><script src="../assets/js/offline-expense-drafts.js?v=drafts-4"></script><script src="../assets/js/expense-confirm.js?v=drafts-6"></script><script>try{if(((window.getCurrentUser?getCurrentUser():null)||{}).role!=="super_admin"){document.documentElement.setAttribute("data-hide-admin","1")}}catch(e){}</script>
 <script src="../assets/js/pet.js?v=ai-receipt"></script>
 <script>
   (function () {
@@ -1433,6 +1433,15 @@
 
     /* ===== AI 应用变更后自动刷新（统一助手派发 travelos:ai-applied） ===== */
     window.addEventListener('travelos:ai-applied', function (e) {
+      var tid = e && e.detail && e.detail.tripId;
+      if (!tid || tid === tripId) loadAll();
+    });
+
+    /* ===== 离线费用草稿：回网提醒 + 确认入账中心；入账完成后刷新账本 ===== */
+    if (window.TravelOSExpenseConfirm) {
+      try { TravelOSExpenseConfirm.mount({}); } catch (e) {}
+    }
+    window.addEventListener('travelos:expenses-changed', function (e) {
       var tid = e && e.detail && e.detail.tripId;
       if (!tid || tid === tripId) loadAll();
     });
