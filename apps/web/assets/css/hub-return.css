@@ -1,0 +1,13 @@
+.hub-return {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  flex: none; min-height: 34px; padding: 0 11px; box-sizing: border-box;
+  font-size: 13px; font-weight: 600; line-height: 1.2; white-space: nowrap; text-decoration: none;
+  border: 1px solid color-mix(in srgb, currentColor 23%, transparent);
+  border-radius: 10px; color: var(--ui-text, #fff); background: color-mix(in srgb, currentColor 5%, transparent);
+}
+.hub-return:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.hub-return:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+@media (max-width: 380px) {
+  .hub-return { width: 34px; padding: 0; }
+  .hub-return span { display: none; }
+}

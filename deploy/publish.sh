@@ -205,7 +205,8 @@ SWITCH_RC=0
 do_switch() {
   sudo cp "$TMPR/travel-os-api-$RELEASE_ID.service" /etc/systemd/system/travel-os-api.service || { echo "SWITCH_ERROR:unit" >&2; return 30; }
   sudo systemctl daemon-reload || { echo "SWITCH_ERROR:daemon-reload" >&2; return 30; }
-  printf 'TRAVELOS_RELEASE_ID=%s\n' "$RELEASE_ID" > "$RENV.new" && mv "$RENV.new" "$RENV" || { echo "SWITCH_ERROR:release.env" >&2; return 30; }
+  # 生产环境禁止在空库启动时生成管理员和示例行程。
+  printf 'TRAVELOS_RELEASE_ID=%s\nSEED_ENABLED=false\n' "$RELEASE_ID" > "$RENV.new" && mv "$RENV.new" "$RENV" || { echo "SWITCH_ERROR:release.env" >&2; return 30; }
   rm -rf "$TMPR/web-new-$RELEASE_ID" && mkdir -p "$TMPR/web-new-$RELEASE_ID"
   tar xzf "$RSTAGE/www.tar.gz" -C "$TMPR/web-new-$RELEASE_ID" || { echo "SWITCH_ERROR:untar-www" >&2; return 30; }
   rsync -a --delete --exclude "/ci/" "$TMPR/web-new-$RELEASE_ID/" "$RWWW/" || { echo "SWITCH_ERROR:rsync-www" >&2; return 30; }
@@ -244,7 +245,7 @@ tar xzf "$RBACKUP/www.bak-$BACKUP_TS.tar.gz" -C "$TMPR/web-restore-$BACKUP_TS"
 rsync -a --delete --exclude "/ci/" "$TMPR/web-restore-$BACKUP_TS/" "$RWWW/"
 [ $? -eq 0 ] || { echo "ROLLBACK_ERROR:rsync-www" >&2; exit 50; }
 rm -rf "$TMPR/web-restore-$BACKUP_TS"
-printf 'TRAVELOS_RELEASE_ID=%s\n' "$PREV_ID" > "$RENV.new" && mv "$RENV.new" "$RENV"
+printf 'TRAVELOS_RELEASE_ID=%s\nSEED_ENABLED=false\n' "$PREV_ID" > "$RENV.new" && mv "$RENV.new" "$RENV"
 [ $? -eq 0 ] || { echo "ROLLBACK_ERROR:release.env" >&2; exit 50; }
 printf '%s\n' "$PREV_ID" > "$RCUR.new" && mv "$RCUR.new" "$RCUR"
 [ $? -eq 0 ] || { echo "ROLLBACK_ERROR:current-release" >&2; exit 50; }

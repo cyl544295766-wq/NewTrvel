@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.annotation.Order;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Component;
@@ -36,6 +37,7 @@ import java.util.Locale;
  * <p>错误提示只说明要设置哪个环境变量，<b>绝不输出任何口令明文</b>。</p>
  */
 @Component
+@ConditionalOnProperty(name = "seed.enabled", havingValue = "true", matchIfMissing = true)
 @Order(0) // 先于 JwtSecretGuard(1) 与 SeedRunner(默认最低优先级)
 public class AdminPasswordGuard implements ApplicationRunner {
 

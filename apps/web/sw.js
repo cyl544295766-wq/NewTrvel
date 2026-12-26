@@ -20,12 +20,14 @@
  */
 'use strict';
 
-const VERSION = 'v13';
+const VERSION = 'v14';
 const SHELL_CACHE = 'travelos-offline-shell-' + VERSION;
 
 /* 预缓存清单 = 离线阅读页的全部依赖（绝对路径；改 viewer 引用时必须同步这里）。
  * 不含外部字体、地图 SDK、图标库——阅读页只用内联 SVG + theme.css，断网不依赖它们。 */
 const SHELL_ASSETS = [
+  '/assets/css/hub-return.css?v=1',
+  '/assets/js/hub-return.js?v=1',
   '/offline-pack/',
   '/offline-pack/index.html',
   '/assets/css/offline-pack.css?v=offline-7',
