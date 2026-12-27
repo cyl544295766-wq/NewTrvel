@@ -376,7 +376,7 @@ cat > "$BUILD_DIR/release.json" <<EOF
 }
 EOF
 # release.json 与前端同包（nginx 按静态文件直接服务 /release.json）
-tar czf "$WWW_TAR" -C "$BUILD_DIR" release.json -C "$ROOT_DIR/apps/web" .
+tar czf "$WWW_TAR" --exclude=./tests -C "$BUILD_DIR" release.json -C "$ROOT_DIR/apps/web" .
 WWW_SHA="$(sha256sum "$WWW_TAR" | awk '{print $1}')"
 printf '%s  travel-os-api.jar\n%s  www.tar.gz\n' "$JAR_SHA" "$WWW_SHA" > "$BUILD_DIR/SHA256SUMS"
 make_verify_script "$BUILD_DIR/verify.sh"

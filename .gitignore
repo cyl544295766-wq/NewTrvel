@@ -30,3 +30,6 @@ apps/server/data/
 
 # ===== 鸿蒙移动端（独立 git 仓库，不纳入本仓库） =====
 Mappic/
+
+# Local build or acceptance artifacts
+/apps/web/tests/e2e-seed-drafts.html

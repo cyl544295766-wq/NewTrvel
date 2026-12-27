@@ -545,6 +545,13 @@
   (function () {
     if (!requireLogin('/login/')) return;
 
+    var entryUrl = new URL(location.href);
+    var packing = entryUrl.searchParams.get('hub') === 'trip';
+    if (packing) {
+      entryUrl.searchParams.delete('hub');
+      history.replaceState(history.state, '', entryUrl.href);
+      document.querySelector('h1').textContent = '选择行程 · 打包清单';
+    }
     var user = getCurrentUser() || {};
     document.getElementById('who').textContent = user.displayName || user.username || '旅行者';
     document.getElementById('avatar').textContent = (user.displayName || user.username || 'A').charAt(0).toUpperCase();
@@ -759,7 +766,7 @@
       var ticket = e.target.closest('.ticket');
       if (ticket) {
         var id2 = ticket.getAttribute('data-id');
-        location.href = '/trip-detail/?id=' + encodeURIComponent(id2);
+        location.href = (packing ? '/packing/?trip=' : '/trip-detail/?id=') + encodeURIComponent(id2);
       }
     });
 
