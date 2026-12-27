@@ -73,6 +73,7 @@ public class LlmGatewayService {
     }
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("model", model);
+    configureThinking(baseUrl, body);
     body.put("messages", messages);
     if (tools != null && !tools.isEmpty()) {
       body.put("tools", tools);
@@ -132,6 +133,7 @@ public class LlmGatewayService {
     }
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("model", model);
+    configureThinking(baseUrl, body);
     body.put("messages", messages);
     body.put("stream", true);
     if (tools != null && !tools.isEmpty()) {
@@ -260,6 +262,13 @@ public class LlmGatewayService {
   }
 
   /** 供测试与诊断使用。 */
+  // Tool turns persist only visible content. Do not request hidden reasoning for replay.
+  static void configureThinking(String url, Map<String, Object> body) {
+    if (url.matches("(?i)https://api[.]deepseek[.]com(?::443)?(?:/.*)?")) {
+      body.put("thinking", Map.of("type", "disabled"));
+    }
+  }
+
   public String model() {
     return model;
   }

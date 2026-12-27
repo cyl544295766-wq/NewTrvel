@@ -11,6 +11,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,7 +51,11 @@ class ReceiptVisionClient {
     if (baseUrl.isEmpty() || apiKey.isEmpty() || model.isEmpty()) {
       return Optional.empty();
     }
-    Map<String, Object> body = Map.of("model", model, "max_tokens", 600, "messages", List.of(
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("model", model);
+    body.put("max_tokens", 1100);
+    LlmGatewayService.configureThinking(baseUrl, body);
+    body.put("messages", List.of(
         Map.of("role", "system", "content", INSTRUCTIONS),
         Map.of("role", "user", "content", List.of(
             Map.of("type", "text", "text", "Extract the visible fields as JSON."),
