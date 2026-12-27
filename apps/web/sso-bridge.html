@@ -34,6 +34,7 @@
       sessionStorage.removeItem('travelos.cookieSession')
       localStorage.setItem('travelos.user', JSON.stringify(data.user))
       localStorage.setItem('travelos.token', data.token)
+      try { if(data.visit)sessionStorage.setItem('lifedock.visit', JSON.stringify({id:data.visit,hub,at:Date.now(),key:'travelos.user',user:app==='yuanqi'?null:data.user?.id})) } catch {}
       const record = params.get('record') || ''
       if (record === 'list') return location.replace('/notifications/')
       if (/^[a-zA-Z0-9_-]{1,80}$/.test(record)) return location.replace('/trip-detail/?id=' + record)
