@@ -1,4 +1,4 @@
-# Travel OS
+# 织途 · Travel OS（NewTrevl）
 
 [![CI](https://github.com/cyl544295766-wq/NewTrvel/actions/workflows/ci.yml/badge.svg)](https://github.com/cyl544295766-wq/NewTrvel/actions/workflows/ci.yml)
 
@@ -8,6 +8,20 @@
 服务端既提供 REST API，也直接托管前端静态目录 —— 同源部署，前端不存在跨域问题。
 
 ---
+
+## 旅行助手与 LifeDock
+
+织途可独立注册使用，也可逐项授权后从门户进入。生产入口 8082，后端 3001。门户可查看近期行程、定位行程、创建私人行程草稿、选择本人承担的分摊额转入记账。外币录入结算汇率，先检查原币、份额、汇率和人民币金额。首页提供返回门户入口。
+
+| 用户操作 | 实际结果和限制 |
+| --- | --- |
+| 询问行程、天气、预订或今日安排 | 支持流式对话、历史、旅行偏好及应用内页面跳转。天气和地点依赖外部服务。 |
+| 查找景点、餐厅、酒店 | 高德服务使用 `AMAP_WEB_SERVICE_KEY`。推荐酒店前先为各天安排景点，出发前核对地点和地址。 |
+| 规划日程、检查路线、调整顺序 | 先生成草稿。日期完整且尚无行程天时，确认计划才补齐空白日期。已有安排需核对后再调整。 |
+| 整理打包清单、记录预订与费用 | 先预览再确认。记录预订不会替用户向商家下单。票据识别需要支持图片的模型，核对金额后再入账。 |
+| 离线保存费用 | 离线包和费用草稿保留在本机。恢复连接后由本人确认提交，不自动入账。完整离线体验依赖安全上下文。 |
+
+后端模型通过 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL` 配置。票据模型另看 `LLM_VISION_MODEL`。文本对话成功不能证明图片识别可用。天气变化后主动提出替代行程、自动解释个人与团队预算差异仍是开发建议。
 
 ## 目录结构
 
@@ -93,7 +107,7 @@ NewTrevl/
 
 - **统一失败响应与登录防护**：业务错误统一 JSON（`statusCode/message/error`）；429 统一带 `Retry-After`；
   登录/注册按 IP+账号维度限流（`AuthRateLimiter`）、防枚举统一「用户名或密码错误」文案、
-  生产环境默认/弱管理员密码启动即拒绝（`AdminPasswordGuard`，`seed.allow-default-admin-password` 仅本地）。
+  开启种子初始化并启用严格检查时，默认或弱管理员密码会阻止启动（`AdminPasswordGuard`，`seed.allow-default-admin-password` 仅本地）。
 - **文件访问**：`/files/**` 走对象级授权（`FileAccessService` + `file_metadata` 表，属主/行程成员才可读）；
   非法路径、越权与不存在统一返回 JSON 404（`FileAwareErrorReportValve` + `FileErrorDispatchInterceptor`），
   不再泄漏容器默认 HTML/400；合法 GET/HEAD/Range/401 行为保持不变。
@@ -125,13 +139,15 @@ cd apps/server
 mvn spring-boot:run
 ```
 
-访问 <http://127.0.0.1:3001>，默认账号 `admin / admin123`。
+按部署样例设置 `APP_PORT=3001` 后访问 [织途](http://localhost:3001/)。未覆盖时 application.yml 默认 3000。生产发布和回滚均保留 `SEED_ENABLED=false`，空库不自动创建管理员或示例行程。新环境请显式设置该开关并使用独立测试账号。
 
 > 端口、数据库地址、密钥等由**仓库根目录的 `.env`** 提供，服务端启动时通过
 > `com.travelos.common.EnvLoader` 读入系统属性（查找顺序：`./.env` → `../.env` → `../../.env`）。
 > 变量清单见 `deploy/app.env.example`。
 
 ## 测试与回归
+
+使用隔离 PostgreSQL，先按 CI 配置准备迁移。前端完整用例可从仓库根目录运行 `node --test "apps/web/tests/*.test.cjs"`（Node.js 22），下列数字仅为早期基线。重点复验空行程确认、重复提交、跨账号离线隔离和票据金额确认。
 
 ```bash
 # 后端全量（apps/server 下）：单元 + 真实 HTTP 集成（含模拟模型，不调用付费模型）
@@ -174,7 +190,7 @@ node tools/e2e/selftest-map-classify.cjs --classify-only
 
 ## 部署
 
-生产环境为 Ubuntu + Nginx + systemd + Docker PostgreSQL。**部署唯一入口是本地一键发布**（零外购成本、同国链路快）：
+生产环境为 Ubuntu + Nginx + systemd + Docker PostgreSQL。发布脚本涉及数据库。先核对现有迁移、备份和回滚版本，避免重复执行会改写存量数据的历史 SQL。确认发布范围后再运行下列命令。
 
 ```bash
 bash deploy/publish.sh
@@ -206,4 +222,4 @@ GitHub Actions（`.github/workflows/ci.yml`）只做构建验证（编译 + 测�
 - **Trip 是核心业务实体**，任何业务模块都必须直接或间接挂在 Trip 之下
 - 实现功能前，先确定数据库、业务流程、API、页面结构
 - 前端页面保持**零构建**：直接写 HTML/CSS/JS，服务端原样托管
-- 数据库迁移**只增不改且必须幂等**（详见 `apps/server/db/migration/README.md`）
+- 数据库迁移**只增不改且必须幂等**（详见 `apps/server/db/README.md`）
