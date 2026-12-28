@@ -270,6 +270,19 @@ public class TripService {
   }
 
   @Transactional
+  public void initializeEmptyDays(String tripId) {
+    Trip trip = findLiveForUpdate(tripId);
+    if (trip == null || trip.getStartDate() == null || trip.getEndDate() == null) {
+      return;
+    }
+    // 仅确认草稿时补空表，避免改变未规划旅行的足迹天数或重排已有日程。
+    if (tripDayMapper.selectCount(new LambdaQueryWrapper<TripDay>()
+        .eq(TripDay::getTripId, tripId)) == 0) {
+      applyDayPlan(tripId, planDays(trip, trip.getStartDate(), trip.getEndDate(), true, null));
+    }
+  }
+
+  @Transactional
   public Map<String, Object> syncDaysWithRange(String tripId) {
     Trip trip = findLiveForUpdate(tripId);
     if (trip == null || trip.getStartDate() == null || trip.getEndDate() == null) {

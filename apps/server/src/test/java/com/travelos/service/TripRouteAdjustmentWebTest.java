@@ -366,6 +366,9 @@ class TripRouteAdjustmentWebTest {
     success(user, "POST", "/api/trips/" + trip + "/days/generate", Map.of());
     String day = day(trip, 1);
     String next = day(trip, 2);
+    success(user, "POST", "/api/trips/" + trip + "/days/generate", Map.of());
+    assertEquals(day, day(trip, 1));
+    assertEquals(next, day(trip, 2));
     String outdoor = place(user, trip, day, "公园", "attraction", "30.67", "104.11", date, "13:00", "15:00");
     String station = place(user, trip, day, "成都东站", "transport", "30.63", "104.14", date, "17:15", "18:00");
     String nextPlace = place(user, trip, next, "第二天原计划", "attraction", "31.25", "105.21", nextDate, "10:00", "11:00");

@@ -180,11 +180,16 @@ class AiDraftApplyConcurrencyWebTest {
 
   /** 创建3天行程并生成 trip_days（应用行程草稿需要真实天）。 */
   private String newTrip() throws Exception {
+    return newTrip(true);
+  }
+
+  private String newTrip(boolean initialize) throws Exception {
     HttpResponse<String> res = post("/api/trips", tokenA,
         "{\"title\":\"草稿并发测试\",\"destination\":\"t\","
             + "\"startDate\":\"2026-12-20\",\"endDate\":\"2026-12-22\"}");
     assertEquals(200, res.statusCode(), res.body());
     String tripId = json(res).path("trip").path("id").asText();
+    if (!initialize) return tripId;
     tripService.syncDaysWithRange(tripId);
     Integer days = jdbc.queryForObject(
         "SELECT count(*) FROM trip_days WHERE trip_id = ?", Integer.class, tripId);
@@ -538,6 +543,22 @@ class AiDraftApplyConcurrencyWebTest {
     assertEquals(1, json(again).path("appliedCount").asInt(), "回放结果一致");
     assertEquals(1, bookingCount(tripId), "重复请求不得再建预订");
     System.out.println("[booking-concurrency] " + dist + " bookings=1 audits=1");
+  }
+
+  @Test
+  @Order(3)
+  void confirmInitializesEmptyTripOnlyOnce() throws Exception {
+    String tripId = newTrip(false);
+    String messageId = seedDraft(convA, itineraryDraftJson(tripId,
+        List.of(addChange(1, "西湖"), addChange(2, "灵隐寺"))));
+    String count = "SELECT count(*) FROM trip_days WHERE trip_id = ?";
+    assertEquals(0, jdbc.queryForObject(count, Integer.class, tripId));
+    for (int attempt = 0; attempt < 2; attempt++) {
+      HttpResponse<String> response = post(applyPath(convA, messageId), tokenA, "{}");
+      assertEquals(200, response.statusCode(), response.body());
+      assertEquals(3, jdbc.queryForObject(count, Integer.class, tripId));
+      assertEquals(2, placeCount(tripId));
+    }
   }
 
   @Test

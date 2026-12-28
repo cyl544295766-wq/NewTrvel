@@ -686,6 +686,8 @@ class FileAccessWebTest {
     Path target = filesDir.resolve("symlink-target.txt");
     Files.write(target, "secret".getBytes(StandardCharsets.UTF_8));
     Path link = filesDir.resolve(SYMLINK_NAME);
+    // grantPhotoAccess 已写入普通文件。保留授权元数据，只替换临时目录内的文件。
+    Files.delete(link);
     try {
       Files.createSymbolicLink(link, target);
     } catch (UnsupportedOperationException | SecurityException | java.io.IOException ex) {

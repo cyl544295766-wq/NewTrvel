@@ -451,14 +451,22 @@ public class ItineraryDraftEngine {
   }
 
   private TripDay findDayByIndex(String tripId, int dayIndex) {
-    TripDay day = tripDayMapper.selectOne(new LambdaQueryWrapper<TripDay>()
-        .eq(TripDay::getTripId, tripId)
-        .eq(TripDay::getDayIndex, dayIndex)
-        .last("LIMIT 1"));
+    TripDay day = lookupDay(tripId, dayIndex);
+    if (day == null && dayIndex > 0) {
+      tripService.initializeEmptyDays(tripId);
+      day = lookupDay(tripId, dayIndex);
+    }
     if (day == null) {
       throw ApiException.badRequest("第 " + dayIndex + " 天不存在，无法应用变更");
     }
     return day;
+  }
+
+  private TripDay lookupDay(String tripId, int dayIndex) {
+    return tripDayMapper.selectOne(new LambdaQueryWrapper<TripDay>()
+        .eq(TripDay::getTripId, tripId)
+        .eq(TripDay::getDayIndex, dayIndex)
+        .last("LIMIT 1"));
   }
 
   private int toInt(Object value) {
