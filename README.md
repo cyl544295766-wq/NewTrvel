@@ -1,5 +1,7 @@
 # 织途 · Travel OS（NewTrevl）
 
+> **2026-12-28 发布记录**　064d201 仅更新旅行站文档，服务沿用原版本。A03 已随门户 6c7c672 上线。隔离联调以真实好友和成员接口建立两人行程，10 美元均摊后按个人份额 5 美元转入 Monevo。
+
 [![CI](https://github.com/cyl544295766-wq/NewTrvel/actions/workflows/ci.yml/badge.svg)](https://github.com/cyl544295766-wq/NewTrvel/actions/workflows/ci.yml)
 
 私人长期旅行管理平台：把每一次出行当作一张**登机牌**来签发、归档与回味。
