@@ -775,6 +775,7 @@ public class AiChatService {
         Map<String, Object> payload = new LinkedHashMap<>();
         if ("itinerary_change".equals(type)) {
           String tripId = String.valueOf(draft.get("tripId"));
+          toolRegistry.validateWeatherDraft(tripId, userId, draft);
           applied = draftEngine.applyItineraryChanges(tripId, draft, userId);
           if (draft.get("briefAlert") != null) {
             payload.put("briefAlert", draft.get("briefAlert"));

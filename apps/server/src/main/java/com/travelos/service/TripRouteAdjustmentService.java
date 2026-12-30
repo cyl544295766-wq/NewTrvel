@@ -174,7 +174,11 @@ public class TripRouteAdjustmentService {
   public int apply(String tripId, String userId, Map<String, Object> draft, Map<?, ?> adjustment) {
     members.requireTripRole(tripId, userId, TripPermission.EDITABLE_ROLES);
     Context context = context(tripId, userId, requireDate(adjustment), true);
-    if (draft.containsKey("briefAlert") && (!LocalDate.now(context.zone()).equals(context.date())
+    LocalDate today = LocalDate.now(context.zone());
+    boolean weatherPreview = draft.get("briefAlert") instanceof Map<?, ?> alert
+        && TodayBriefService.WEATHER_RAIN.equals(alert.get("type"))
+        && context.date().toString().equals(alert.get("date"));
+    if (draft.containsKey("briefAlert") && ((weatherPreview ? context.date().isBefore(today) : !today.equals(context.date()))
         || context.trip().getArchivedAt() != null || "archived".equals(context.trip().getStatus())
         || "completed".equals(context.trip().getStatus()))) {
       throw ApiException.conflict("今日简报草稿已过期，请刷新简报重新查看");

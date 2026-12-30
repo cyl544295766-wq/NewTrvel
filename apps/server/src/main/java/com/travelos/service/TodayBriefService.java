@@ -318,10 +318,17 @@ public class TodayBriefService {
     ZoneId zone = userPreferenceService.timeZone(userId);
     LocalDate today = LocalDate.now(zone);
     Trip trip = tripService.findLive(tripId);
-    if (trip == null || !"today".equals(journey.phase(trip, today)) || !today.toString().equals(date)) {
+    LocalDate target;
+    try {
+      target = LocalDate.parse(date);
+    } catch (java.time.format.DateTimeParseException ex) {
+      throw ApiException.badRequest("提醒日期无效");
+    }
+    if (trip == null || target.isBefore(today) || (!WEATHER_RAIN.equals(type) && !target.equals(today))
+        || !"today".equals(journey.phase(trip, target))) {
       throw ApiException.conflict("提醒日期或行程状态已变更，请刷新今日简报");
     }
-    TripDay day = journey.dayFor(tripId, "today", today);
+    TripDay day = journey.dayFor(tripId, "today", target);
     List<Map<String, Object>> schedule = buildSchedule(day);
     var candidates = switch (type) {
       case WEATHER_RAIN -> schedule.isEmpty() ? List.<Map<String, Object>>of()
@@ -330,6 +337,12 @@ public class TodayBriefService {
       default -> throw ApiException.badRequest("该提醒不支持一键调整");
     };
     var ids = actionPlaceIds(candidates);
+    if (WEATHER_RAIN.equals(type)) {
+      var booked = bookingService.findBookingsByTrip(tripId).stream()
+          .filter(b -> b.getCancelledAt() == null && b.getTripPlaceId() != null)
+          .map(Booking::getTripPlaceId).toList();
+      ids = ids.stream().filter(id -> !booked.contains(id)).toList();
+    }
     if (ids.isEmpty()) {
       throw ApiException.conflict("提醒已变化或相关安排不可编辑，请刷新简报或手动查看行程");
     }

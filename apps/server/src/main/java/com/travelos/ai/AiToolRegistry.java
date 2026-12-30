@@ -222,6 +222,9 @@ public class AiToolRegistry {
                 "description", "可点击选项（2-6 条）：字符串，或酒店候选的对象 "
                     + "{\"label\":\"订这家：××酒店\",\"description\":\"4.6 分 · ¥320 · 地址 ×× · 电话 ××\"}",
                 "items", Map.of("type", "string"))))));
+    tools.add(function("review_trip_expenses",
+        "旅行费用复盘。按类别解释团队实际支出与人民币预算差额，mine 是本人承担额，外币单列，不得自行折算。仅在用户询问费用时调用。",
+        Map.of("tripId", stringProp("行程 ID，可空，默认当前行程"))));
     tools.add(function("list_expense_members",
         "核对当前记账目标行程的成员。结果仅包含可用于确认付款人和分摊人的用户名、昵称和用户 ID。",
         Map.of("tripId", stringProp("指定行程 ID，可空，使用当前会话或默认行程"))));
@@ -338,6 +341,17 @@ public class AiToolRegistry {
   }
 
   // ==================== 工具执行 ====================
+
+  void validateWeatherDraft(String tripId, String userId, Map<String, Object> draft) {
+    if (!(draft.get("briefAlert") instanceof Map<?, ?> alert)
+        || !TodayBriefService.WEATHER_RAIN.equals(alert.get("type"))) return;
+    var action = todayBriefService.resolveRouteAction(userId, tripId, TodayBriefService.WEATHER_RAIN,
+        String.valueOf(alert.get("date")));
+    if (!(draft.get("changes") instanceof List<?> changes) || changes.size() != 1
+        || !(changes.get(0) instanceof Map<?, ?> change) || !action.placeIds().contains(change.get("placeId"))) {
+      throw ApiException.conflict("天气或可调整地点已变化，请重新查看行程");
+    }
+  }
 
   BriefTools briefTools(AiConversation conversation, String userId, String type, String date) {
     return new BriefTools(conversation, userId,
@@ -504,6 +518,8 @@ public class AiToolRegistry {
         case "get_bookings" -> JsonUtil.write(
             bookingService.findAll(requireArg(args, "tripId"), userId));
         case "today_brief" -> todayBrief(args, conversation, userId);
+        case "review_trip_expenses" -> JsonUtil.write(
+            expenseDrafts.review(expenseTripId(args, conversation, userId), userId));
         case "list_expense_members" -> JsonUtil.write(Map.of("members",
             expenseDrafts.members(expenseTripId(args, conversation, userId), userId)));
         case "add_expense" -> createExpenseDraft(args, conversation, userId);

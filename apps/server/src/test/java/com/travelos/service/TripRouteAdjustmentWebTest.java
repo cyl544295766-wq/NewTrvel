@@ -229,9 +229,10 @@ class TripRouteAdjustmentWebTest {
     assertNull(TripRouteCheck.withinHours("请以现场为准", LocalDate.parse(DATE), noon, null));
   }
 
-  @Test
-  void briefWeatherUsesRealCandidateAndCreatesOneDraftBeforeApplying() throws Exception {
-    String today = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString();
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1, 2})
+  void briefWeatherUsesRealCandidateAndCreatesOneDraftBeforeApplying(int offset) throws Exception {
+    String today = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(offset).toString();
     Fixture f = fixture(today);
     when(weather.getTripWeather(eq(f.trip()), anyString())).thenReturn(Map.of("weather",
         List.of(Map.of("date", DateUtil.parse(today), "condition", "雨", "rainChance", 85))));
@@ -240,7 +241,7 @@ class TripRouteAdjustmentWebTest {
             "latitude", "30.66", "longitude", "104.04", "openTime", "09:00–17:30"))));
     when(maps.searchPois(eq("室内博物馆"), nullable(String.class), nullable(String.class), anyInt(), any()))
         .thenReturn(poi("室内博物馆", "30.66", "104.04", "09:00–17:30"));
-    assertEquals("找室内替代", briefAlert(f, "weather_rain").at("/adjustment/label").asText());
+    if (offset == 0) assertEquals("找室内替代", briefAlert(f, "weather_rain").at("/adjustment/label").asText());
     String previousBooking = bookingTimes(f.train());
     doReturn(true).when(model).isEnabled();
     var turns = List.of(modelCall(CHECK, Map.of()),
@@ -265,6 +266,15 @@ class TripRouteAdjustmentWebTest {
     assertEquals("weather_rain", draft.at("/draft/briefAlert/type").asText());
     assertEquals("室内博物馆", draft.at("/draft/routeAdjustment/preview/differences/0/after/name").asText());
     assertEquals("公园", placeName(f.outdoor()));
+    if (offset == 2) {
+      when(weather.getTripWeather(eq(f.trip()), anyString())).thenReturn(Map.of("weather",
+          List.of(Map.of("date", DateUtil.parse(today), "condition", "晴", "rainChance", 0))));
+      assertEquals(409, send(f.user(), "POST", "/api/ai/conversations/" + f.conversation().getId()
+          + "/apply/" + draft.path("id").asText(), Map.of()).statusCode());
+      assertEquals("公园", placeName(f.outdoor()));
+      assertEquals(previousBooking, bookingTimes(f.train()));
+      return;
+    }
     var applied = success(f.user(), "POST", "/api/ai/conversations/" + f.conversation().getId()
         + "/apply/" + draft.path("id").asText(), Map.of());
     assertEquals("weather_rain", applied.at("/briefAlert/type").asText());

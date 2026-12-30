@@ -27,6 +27,10 @@ public class AiExpenseDraftService {
     this.expenses = expenses;
   }
 
+  public Object review(String tripId, String userId) {
+    return expenses.getBudget(tripId, userId).get("review");
+  }
+
   public List<Map<String, Object>> members(String tripId, String userId) {
     members.requireTripRole(tripId, userId, TripPermission.EDITABLE_ROLES);
     return expenses.getMembers(tripId);

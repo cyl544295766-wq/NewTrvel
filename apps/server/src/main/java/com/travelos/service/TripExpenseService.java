@@ -592,7 +592,69 @@ public class TripExpenseService {
     Map<String, String> foreignEstimated = new LinkedHashMap<>();
     foreignEstimatedByCurrency.forEach((cur, amt) -> foreignEstimated.put(cur, centsToString(amt)));
     body.put("foreignCurrencyEstimated", foreignEstimated);
+    Map<String, Long> shares = new LinkedHashMap<>();
+    for (int start = 0; start < expenses.size(); start += 500) {
+      var ids = expenses.subList(start, Math.min(start + 500, expenses.size())).stream()
+          .map(TripExpense::getId).toList();
+      for (var share : shareMapper.selectList(new LambdaQueryWrapper<TripExpenseShare>()
+          .eq(TripExpenseShare::getUserId, userId).in(TripExpenseShare::getExpenseId, ids))) {
+        shares.merge(share.getExpenseId(), toCentsQuiet(share.getShareAmount()), Long::sum);
+      }
+    }
+    body.put("review", actualReview(expenses, shares, budgetByCategory, tripBudgetCents));
     return body;
+  }
+
+  // 实际入账与退款按原币净额汇总。分摊记录已带符号，不按付款人推断。
+  static Map<String, Object> actualReview(List<TripExpense> expenses, Map<String, Long> shares,
+      Map<String, Long> budgets, Long totalBudget) {
+    Map<String, Actual> categories = new LinkedHashMap<>();
+    Map<String, Actual> currencies = new LinkedHashMap<>();
+    Actual total = new Actual();
+    for (TripExpense expense : expenses) {
+      String currency = normalizeCurrency(expense.getCurrency());
+      long amount = toCentsQuiet(expense.getAmount());
+      long mine = shares.getOrDefault(expense.getId(), 0L);
+      if ("CNY".equals(currency)) {
+        total.add(amount, mine);
+        categories.computeIfAbsent(expense.getCategory(), k -> new Actual()).add(amount, mine);
+      } else {
+        currencies.computeIfAbsent(currency, k -> new Actual()).add(amount, mine);
+      }
+    }
+    List<Map<String, Object>> lines = new ArrayList<>();
+    for (String key : CATEGORIES) {
+      if (categories.containsKey(key) || budgets.getOrDefault(key, 0L) > 0) {
+        lines.add(categories.getOrDefault(key, new Actual()).line(CATEGORY_LABELS.get(key), budgets.get(key)));
+      }
+    }
+    var foreign = currencies.entrySet().stream().map(e -> e.getValue().line(e.getKey(), null)).toList();
+    return Map.of("currency", "CNY", "total", total.line("团队合计", totalBudget),
+        "categories", lines, "unconverted", foreign);
+  }
+
+  private static final class Actual {
+    long team, mine;
+    int count;
+
+    void add(long amount, long share) {
+      team += amount;
+      mine += share;
+      count++;
+    }
+
+    Map<String, Object> line(String label, Long budget) {
+      Map<String, Object> line = new LinkedHashMap<>();
+      line.put("label", label);
+      line.put("team", centsToString(team));
+      line.put("mine", centsToString(mine));
+      line.put("count", count);
+      if (budget != null && budget > 0) {
+        line.put("budget", centsToString(budget));
+        line.put("delta", centsToString(team - budget));
+      }
+      return line;
+    }
   }
 
   /** 设置类别预算：amount 为空或 0 表示移除该类别预算。 */

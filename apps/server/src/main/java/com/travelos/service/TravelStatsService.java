@@ -655,7 +655,8 @@ public class TravelStatsService {
    */
   private List<StatsTrip> findTripsForUser(String userId, Integer year) {
     List<TripMember> memberships = tripMemberMapper.selectList(new LambdaQueryWrapper<TripMember>()
-        .eq(TripMember::getUserId, userId));
+        .eq(TripMember::getUserId, userId)
+        .orderByAsc(TripMember::getCreatedAt).orderByAsc(TripMember::getId));
     if (memberships.isEmpty()) {
       return List.of();
     }

@@ -302,6 +302,7 @@ public class BookingService {
           map.put("id", booking.getId());
           map.put("type", booking.getType());
           map.put("title", booking.getTitle());
+          map.put("tripPlaceId", booking.getTripPlaceId());
           map.put("startTime", booking.getStartTime());
           map.put("endTime", booking.getEndTime());
           map.put("startTimezone", booking.getStartTimezone());

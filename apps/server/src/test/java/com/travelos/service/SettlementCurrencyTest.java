@@ -142,6 +142,14 @@ class SettlementCurrencyTest {
     createExpense(tripId, "CNY", "100", userAId, "food", List.of(userBId));
     createExpense(tripId, "USD", "100", userAId, "food", List.of(userBId));
 
+    var review = apiGet(tokenA, "/api/trips/" + tripId + "/expenses/budget").path("review");
+    assertEquals("100.00", review.at("/total/team").asText());
+    assertEquals("50.00", review.at("/total/mine").asText());
+    assertEquals("50.00", review.at("/categories/0/mine").asText());
+    assertEquals("USD", review.at("/unconverted/0/label").asText());
+    assertEquals("100.00", review.at("/unconverted/0/team").asText());
+    assertEquals("50.00", review.at("/unconverted/0/mine").asText());
+
     // 汇总不应合并成 200
     JsonNode summary = apiGet(tokenA, "/api/trips/" + tripId + "/expenses/summary");
     JsonNode totalByCur = summary.get("totalByCurrency");

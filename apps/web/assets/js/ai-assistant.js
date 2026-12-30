@@ -1685,7 +1685,7 @@
           return true;
         }
       }
-      var text = action.type === 'weather_rain' ? '为今日简报的天气提醒找室内替代，先生成调整草稿。'
+      var text = action.type === 'weather_rain' ? '请为 ' + action.date + ' 受天气影响的地点找室内替代，保留预订，先生成路线草稿。'
         : '为今日简报的时间冲突寻找可用时段，先生成调整草稿。';
       var outcome = await send(text, null, true, { type: action.type, date: action.date });
       return !!outcome && pending(outcome.messages);

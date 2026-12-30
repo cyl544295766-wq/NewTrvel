@@ -289,6 +289,10 @@
 
 
   /* ===== 报表 ===== */
+  .expense-review { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+  .expense-review .review-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; border-top: 1px solid var(--line, rgba(140,150,160,.2)); padding: 10px 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .expense-review .review-line small { width: 100%; color: var(--ui-muted); font-size: 13px; }
+  .expense-review p { font-size: 13px; line-height: 1.6; }
   .report-grid { margin-top: 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 
   .rp-card { background: var(--ui-surface, #161A23); border-radius: var(--r-card, 14px); box-shadow: var(--ui-shadow, 0 14px 44px rgba(0,0,0,.3), 0 2px 6px rgba(0,0,0,.18)); padding: 20px 24px; }
@@ -661,6 +665,7 @@
     <!-- 报表 -->
     <section class="pane" id="pane-report" role="tabpanel" aria-labelledby="tab-report" hidden>
       <div class="report-grid">
+        <section class="rp-card expense-review" id="expenseReview" hidden></section>
         <div class="rp-card">
           <div class="t">费用分类 <small>· 占比</small></div>
           <p class="rp-empty" id="rpCurrency" hidden></p>
@@ -1056,7 +1061,37 @@
     /* 类别预算：查看 / 编辑两态（写接口是 PUT /trips/{id}/budget） */
     var budgetEdit = false;
 
+    function reviewHtml(review, ended) {
+      function line(row, foreign) {
+        var unit = foreign ? row.label + ' ' : '¥';
+        var note = '未设预算';
+        if (foreign) note = '未折算，不计入人民币预算差额';
+        else if (row.delta != null) {
+          var delta = Number(row.delta);
+          note = '预算 ¥' + row.budget + ' · ' + (delta === 0 ? '与预算持平'
+            : delta > 0 ? '超支 ¥' + row.delta : '节余 ¥' + String(row.delta).slice(1));
+        }
+        return '<div class="review-line"><strong>' + escapeHtml(row.label) + '</strong><span>'
+          + escapeHtml('团队 ' + unit + row.team + ' · 我承担 ' + unit + row.mine)
+          + '</span><small>' + escapeHtml(row.count + ' 笔 · ' + note) + '</small></div>';
+      }
+      var over = review.categories.filter(function (r) { return Number(r.delta) > 0; })
+        .sort(function (a, b) { return Number(b.delta) - Number(a.delta); })[0];
+      return '<div class="t">旅行费用复盘 <small>' + (ended ? '行程结束' : '截至目前') + '</small></div>'
+        + line(review.total, false)
+        + (over ? '<p>超支最多的是' + escapeHtml(over.label) + '，比该类预算多 ¥' + escapeHtml(over.delta) + '。</p>' : '')
+        + review.categories.map(function (r) { return line(r, false); }).join('')
+        + (review.unconverted.length ? '<p><b>未折算外币</b></p>'
+          + review.unconverted.map(function (r) { return line(r, true); }).join('') : '')
+        + '<p>团队按实际入账扣除退款，不含预估费用。个人按分摊计算。总预算和类别预算分别比较。</p>';
+    }
+
     function renderBudget() {
+      var panel = $('expenseReview');
+      var review = state.budget && state.budget.review;
+      panel.hidden = !review;
+      if (review) panel.innerHTML = reviewHtml(review, state.trip.status === 'completed'
+        || !!state.trip.endDate && String(state.trip.endDate).slice(0, 10) < new Date().toLocaleDateString('sv-SE'));
       var bdBox = $('rpBudget');
       var cats = (state.budget && state.budget.categories) || [];
 
